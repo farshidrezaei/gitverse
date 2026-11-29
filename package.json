@@ -41,7 +41,7 @@
     "@iconify-json/lucide": "^1.2.157",
     "@iconify-json/simple-icons": "^1.2.103",
     "@nuxt/ui": "^4.13.0",
-    "@nuxtjs/i18n": "^10.6.0",
+    "@nuxtjs/i18n": "^10.7.0",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-process": "^2.4.0",
