@@ -15,7 +15,10 @@ pub fn parse_submodule_status(status_output: &str) -> Vec<GitSubmoduleSummary> {
         let has_revision_divergence = prefix_character == '+';
         let has_uncommitted_changes = prefix_character == 'U';
 
-        let after_prefix = trimmed_line[1..].trim_start();
+        let Some(after_prefix_raw) = trimmed_line.get(prefix_character.len_utf8()..) else {
+            continue;
+        };
+        let after_prefix = after_prefix_raw.trim_start();
         let parts: Vec<&str> = after_prefix.split_whitespace().collect();
         if parts.is_empty() {
             continue;

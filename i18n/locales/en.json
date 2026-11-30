@@ -1199,5 +1199,13 @@
       "empty_staged_description": "No modified files are currently staged. Would you like to stage all changes and proceed?",
       "stage_all_and_commit": "Stage All & Commit"
     }
+  },
+  "errors": {
+    "operationFailedTitle": "Operation Failed",
+    "uiRenderFailed": "Interface Rendering Error",
+    "asyncOperationFailed": "Background Operation Failed",
+    "diagnosticsLoadFailed": "Failed to load diagnostic logs",
+    "preflightResolutionFailed": "Failed to apply suggested resolution",
+    "copyFailed": "Failed to copy to clipboard"
   }
 }

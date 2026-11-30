@@ -158,4 +158,19 @@ mod tests {
         assert!(comment_json.contains("\"alice\""));
         assert!(comment_json.contains("\"Looks good to me!\""));
     }
+
+    #[test]
+    fn test_extract_provider_error_detail() {
+        let github_json = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequest","message":"No commits between main and main"}]}"#;
+        assert_eq!(
+            crate::infrastructure::provider::extract_provider_error_detail(github_json),
+            "Validation Failed: No commits between main and main"
+        );
+
+        let gitlab_json = r#"{"error":"invalid_token","error_description":"Token is expired"}"#;
+        assert_eq!(
+            crate::infrastructure::provider::extract_provider_error_detail(gitlab_json),
+            "Token is expired"
+        );
+    }
 }

@@ -142,8 +142,10 @@ export function useWorkspaceTabController() {
     const targetIndex = repositoryTabs.value.findIndex(tab => tab.repositoryPath === repositoryPath)
     if (targetIndex === -1) return
 
-    // Clean up all diff tabs belonging to this repository
+    // Clean up all diff, PR, and workflow run tabs belonging to this repository
     diffTabs.value = diffTabs.value.filter(tab => tab.repositoryPath !== repositoryPath)
+    pullRequestTabs.value = pullRequestTabs.value.filter(tab => tab.repositoryPath !== repositoryPath)
+    workflowRunTabs.value = workflowRunTabs.value.filter(tab => tab.repositoryPath !== repositoryPath)
 
     const isClosingActive = activeRepositoryPath.value === repositoryPath
     repositoryTabs.value.splice(targetIndex, 1)
@@ -161,6 +163,8 @@ export function useWorkspaceTabController() {
   function closeOtherRepositoryTabs(repositoryPath: string): void {
     repositoryTabs.value = repositoryTabs.value.filter(tab => tab.repositoryPath === repositoryPath)
     diffTabs.value = diffTabs.value.filter(tab => tab.repositoryPath === repositoryPath)
+    pullRequestTabs.value = pullRequestTabs.value.filter(tab => tab.repositoryPath === repositoryPath)
+    workflowRunTabs.value = workflowRunTabs.value.filter(tab => tab.repositoryPath === repositoryPath)
     activeRepositoryPath.value = repositoryPath
     activeDiffTabId.value = null
     persistTabsToStorage()

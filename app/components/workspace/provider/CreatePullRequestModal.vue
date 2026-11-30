@@ -113,10 +113,10 @@ async function handleSubmit(): Promise<void> {
       emit('created', result)
       emit('update:open', false)
     } else {
-      notifyError(providerController.errorMessage.value || t('provider.createPrFailed'))
+      notifyError(t('provider.createPrFailed'), providerController.errorMessage.value || undefined)
     }
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('provider.createPrFailed'), error)
   } finally {
     isSubmitting.value = false
   }

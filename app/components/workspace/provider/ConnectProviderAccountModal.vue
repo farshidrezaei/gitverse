@@ -106,7 +106,7 @@ async function handleConnect(): Promise<void> {
       emit('accountConnected')
       handleClose()
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = (await import('~/utils/tauriClient')).formatApplicationError(error)
     }
   } else {
     const result = connectGitLabAccountSchema.safeParse({
@@ -126,7 +126,7 @@ async function handleConnect(): Promise<void> {
       emit('accountConnected')
       handleClose()
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = (await import('~/utils/tauriClient')).formatApplicationError(error)
     }
   }
 }

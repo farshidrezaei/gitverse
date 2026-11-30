@@ -1,4 +1,7 @@
+import { formatApplicationError } from '~/utils/tauriClient'
 import type { CommitGraphHistoryResponse } from '~/types/repository'
+
+let graphRequestSequence = 0
 
 export function useCommitGraph() {
   const { currentRepository } = useRepositoryWorkspace()
@@ -29,16 +32,24 @@ export function useCommitGraph() {
       return null
     }
 
+    const expectedPath = currentRepository.value.path
+    const requestSequence = ++graphRequestSequence
     isLoadingGraph.value = true
     try {
       if (await isTauriEnvironment()) {
         const { invoke } = await import('@tauri-apps/api/core')
         const response = await invoke<CommitGraphHistoryResponse>('get_commit_graph', {
-          directoryPath: currentRepository.value.path,
+          directoryPath: expectedPath,
           skip,
           limit,
           branchOrReference: branchOrReference || null,
         })
+        if (
+          requestSequence !== graphRequestSequence ||
+          currentRepository.value?.path !== expectedPath
+        ) {
+          return null
+        }
         commitGraph.value = response
         if (!selectedCommitHash.value && response.nodes.length > 0) {
           selectedCommitHash.value = response.nodes[0]?.commit.hash || null
@@ -112,7 +123,7 @@ export function useCommitGraph() {
         return mockResponse
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return null
     } finally {

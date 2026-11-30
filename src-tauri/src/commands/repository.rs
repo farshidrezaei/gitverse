@@ -1003,16 +1003,14 @@ pub async fn export_diagnostic_bundle(
 /// Tauri IPC command to open an external URL in the default system browser.
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), ApplicationError> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(ApplicationError::InvalidInput(
-            "Only HTTP/HTTPS URLs are allowed".into(),
-        ));
-    }
+    let parsed_url = crate::domain::validation::validate_external_http_url(&url)?;
+    let validated_url = parsed_url.as_str();
 
     #[cfg(target_os = "linux")]
     {
         tokio::process::Command::new("xdg-open")
-            .arg(&url)
+            .arg("--")
+            .arg(validated_url)
             .spawn()
             .map_err(|error| {
                 ApplicationError::Unexpected(format!("Failed to open browser: {}", error))
@@ -1022,7 +1020,8 @@ pub async fn open_external_url(url: String) -> Result<(), ApplicationError> {
     #[cfg(target_os = "macos")]
     {
         tokio::process::Command::new("open")
-            .arg(&url)
+            .arg("--")
+            .arg(validated_url)
             .spawn()
             .map_err(|error| {
                 ApplicationError::Unexpected(format!("Failed to open browser: {}", error))
@@ -1031,8 +1030,8 @@ pub async fn open_external_url(url: String) -> Result<(), ApplicationError> {
 
     #[cfg(target_os = "windows")]
     {
-        tokio::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
+        tokio::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", validated_url])
             .spawn()
             .map_err(|error| {
                 ApplicationError::Unexpected(format!("Failed to open browser: {}", error))
@@ -1112,10 +1111,20 @@ pub async fn open_in_external_editor(
     file_path: Option<String>,
     editor_name: String,
 ) -> Result<(), ApplicationError> {
-    let base_directory = std::path::Path::new(&directory_path);
-    if !base_directory.exists() {
+    if directory_path.contains('\0') {
+        return Err(ApplicationError::InvalidInput(
+            "Directory path cannot contain null bytes".into(),
+        ));
+    }
+    let base_directory = std::fs::canonicalize(&directory_path).map_err(|error| {
+        ApplicationError::InvalidInput(format!(
+            "Directory does not exist or cannot be resolved: {} ({})",
+            directory_path, error
+        ))
+    })?;
+    if !base_directory.is_dir() {
         return Err(ApplicationError::InvalidInput(format!(
-            "Directory does not exist: {}",
+            "Path is not a directory: {}",
             directory_path
         )));
     }
@@ -1134,20 +1143,16 @@ pub async fn open_in_external_editor(
         }
     };
 
-    let target_path = if let Some(ref relative_or_absolute_file) = file_path {
-        let candidate_path = std::path::Path::new(relative_or_absolute_file);
-        if candidate_path.is_absolute() {
-            candidate_path.to_path_buf()
-        } else {
-            base_directory.join(candidate_path)
-        }
+    let target_path = if let Some(ref relative_file) = file_path {
+        crate::domain::validation::validate_path_within_repository(&base_directory, relative_file)?
     } else {
-        base_directory.to_path_buf()
+        base_directory.clone()
     };
 
     tokio::process::Command::new(binary_name)
+        .arg("--")
         .arg(&target_path)
-        .current_dir(base_directory)
+        .current_dir(&base_directory)
         .spawn()
         .map_err(|error| {
             ApplicationError::Unexpected(format!(
@@ -1162,10 +1167,20 @@ pub async fn open_in_external_editor(
 /// Tauri IPC command to open the terminal in the given directory path.
 #[tauri::command]
 pub async fn open_in_terminal(directory_path: String) -> Result<(), ApplicationError> {
-    let target_directory = std::path::Path::new(&directory_path);
-    if !target_directory.exists() {
+    if directory_path.contains('\0') {
+        return Err(ApplicationError::InvalidInput(
+            "Directory path cannot contain null bytes".into(),
+        ));
+    }
+    let target_directory = std::fs::canonicalize(&directory_path).map_err(|error| {
+        ApplicationError::InvalidInput(format!(
+            "Directory does not exist: {} ({})",
+            directory_path, error
+        ))
+    })?;
+    if !target_directory.is_dir() {
         return Err(ApplicationError::InvalidInput(format!(
-            "Directory does not exist: {}",
+            "Path is not a directory: {}",
             directory_path
         )));
     }
@@ -1174,7 +1189,7 @@ pub async fn open_in_terminal(directory_path: String) -> Result<(), ApplicationE
     {
         if let Ok(terminal_from_environment) = std::env::var("TERMINAL")
             && tokio::process::Command::new(&terminal_from_environment)
-                .current_dir(target_directory)
+                .current_dir(&target_directory)
                 .spawn()
                 .is_ok()
         {
@@ -1194,7 +1209,7 @@ pub async fn open_in_terminal(directory_path: String) -> Result<(), ApplicationE
 
         for candidate_terminal in terminal_candidates {
             if tokio::process::Command::new(candidate_terminal)
-                .current_dir(target_directory)
+                .current_dir(&target_directory)
                 .spawn()
                 .is_ok()
             {
@@ -1210,8 +1225,9 @@ pub async fn open_in_terminal(directory_path: String) -> Result<(), ApplicationE
     #[cfg(target_os = "macos")]
     {
         tokio::process::Command::new("open")
-            .args(["-a", "Terminal", &directory_path])
-            .current_dir(target_directory)
+            .args(["-a", "Terminal", "--"])
+            .arg(&target_directory)
+            .current_dir(&target_directory)
             .spawn()
             .map_err(|error| {
                 ApplicationError::Unexpected(format!("Failed to open Terminal: {}", error))
@@ -1221,18 +1237,19 @@ pub async fn open_in_terminal(directory_path: String) -> Result<(), ApplicationE
 
     #[cfg(target_os = "windows")]
     {
-        if tokio::process::Command::new("cmd")
-            .args(["/C", "start", "wt", "-d", &directory_path])
-            .current_dir(target_directory)
+        if tokio::process::Command::new("wt")
+            .arg("-d")
+            .arg(&target_directory)
+            .current_dir(&target_directory)
             .spawn()
             .is_ok()
         {
             return Ok(());
         }
 
-        tokio::process::Command::new("cmd")
-            .args(["/C", "start", "powershell"])
-            .current_dir(target_directory)
+        tokio::process::Command::new("powershell")
+            .args(["-NoExit"])
+            .current_dir(&target_directory)
             .spawn()
             .map_err(|error| {
                 ApplicationError::Unexpected(format!("Failed to launch terminal: {}", error))
@@ -1247,28 +1264,34 @@ pub async fn open_in_file_manager(
     directory_path: String,
     file_path: Option<String>,
 ) -> Result<(), ApplicationError> {
-    let base_directory = std::path::Path::new(&directory_path);
-    if !base_directory.exists() {
+    if directory_path.contains('\0') {
+        return Err(ApplicationError::InvalidInput(
+            "Directory path cannot contain null bytes".into(),
+        ));
+    }
+    let base_directory = std::fs::canonicalize(&directory_path).map_err(|error| {
+        ApplicationError::InvalidInput(format!(
+            "Directory does not exist: {} ({})",
+            directory_path, error
+        ))
+    })?;
+    if !base_directory.is_dir() {
         return Err(ApplicationError::InvalidInput(format!(
-            "Directory does not exist: {}",
+            "Path is not a directory: {}",
             directory_path
         )));
     }
 
-    let target_path = if let Some(ref relative_or_absolute_file) = file_path {
-        let candidate_path = std::path::Path::new(relative_or_absolute_file);
-        if candidate_path.is_absolute() {
-            candidate_path.to_path_buf()
-        } else {
-            base_directory.join(candidate_path)
-        }
+    let target_path = if let Some(ref relative_file) = file_path {
+        crate::domain::validation::validate_path_within_repository(&base_directory, relative_file)?
     } else {
-        base_directory.to_path_buf()
+        base_directory.clone()
     };
 
     #[cfg(target_os = "linux")]
     {
         tokio::process::Command::new("xdg-open")
+            .arg("--")
             .arg(&target_path)
             .spawn()
             .map_err(|error| {
@@ -1281,7 +1304,7 @@ pub async fn open_in_file_manager(
     {
         if file_path.is_some() {
             tokio::process::Command::new("open")
-                .arg("-R")
+                .args(["-R", "--"])
                 .arg(&target_path)
                 .spawn()
                 .map_err(|error| {
@@ -1289,6 +1312,7 @@ pub async fn open_in_file_manager(
                 })?;
         } else {
             tokio::process::Command::new("open")
+                .arg("--")
                 .arg(&target_path)
                 .spawn()
                 .map_err(|error| {
@@ -1483,16 +1507,11 @@ pub async fn execute_custom_action(
         .await
 }
 
-/// Tauri IPC command to read text content from a local file.
+/// Tauri IPC command to read text content from a file within the active repository.
 #[tauri::command]
-pub async fn read_file_text(file_path: String) -> Result<String, ApplicationError> {
-    crate::domain::validation::validate_file_path(&file_path)?;
-    tokio::fs::read_to_string(&file_path)
-        .await
-        .map_err(|error| {
-            ApplicationError::FilesystemError(format!(
-                "Failed to read file {}: {}",
-                file_path, error
-            ))
-        })
+pub async fn read_file_text(
+    state: State<'_, ApplicationState>,
+    file_path: String,
+) -> Result<String, ApplicationError> {
+    state.read_repository_file_text(&file_path).await
 }

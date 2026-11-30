@@ -37,11 +37,8 @@ graph TD
 
 | Tier | Tooling | Focus Areas | Current Tests |
 |---|---|---|---|
-| **Rust Unit Tests** | `cargo test` | Commit parsing, porcelain v2 status, unified diff hunks, file blame extraction, validation rules, token sanitization, diagnostics. | 31 tests |
-| **Rust Property Tests** | `proptest` | Commit graph DAG determinism, lane allocation stability with random topologies. | 2 tests |
-| **Rust Benchmark Tests** | `cargo test` | 2,000 & 10,000 commit DAG layout generation stress tests (< 30ms total execution). | 2 tests |
-| **Rust Integration Tests** | `tempfile`, native `git` | Scratch repositories with real commits, branches, merges, stashes, and remotes. | 12 tests |
-| **Frontend Unit & E2E Tests** | `vitest`, `happy-dom` | Complete workflow simulation, composables, patch generator, Zod schemas, file tree algorithms, markdown renderer, release scripts, crash prevention & error formatting. | 331 tests (52 test suites) |
+| **Rust Unit, Property, Benchmark & Integration Tests** | `cargo test`, `proptest`, `tempfile` | Commit parsing, porcelain v2 status, unified diff hunks, file blame extraction, security/path/URL validation rules, token sanitization, diagnostics, DAG determinism, 2k/10k benchmarks, scratch repo integration. | 96 tests |
+| **Frontend Unit & E2E Tests** | `vitest`, `happy-dom` | Complete workflow simulation, composables, patch generator, Zod schemas, file tree algorithms, DOM-allowlist markdown XSS hardening, release scripts, crash prevention & error formatting. | 341 tests (54 test suites) |
 | **Translation Validation** | Node.js | Key count parity, placeholder matching across `en.json` and `fa.json`. | Automated script |
 
 ---

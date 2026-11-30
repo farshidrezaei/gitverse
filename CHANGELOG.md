@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.2] - 2026-11-30
+
+### Security
+- Replaced regex-based markdown sanitizer (`renderSafeMarkdown`) with a strict DOM tag, attribute, and URL-scheme allowlist.
+- Enforced canonical repository path containment across `read_file_text`, diff media loading, conflict resolution, and external editor/file-manager openers.
+- Hardened Git CLI validation against flag injection (rejecting leading `-`, `ext::`/`fd::` remote helpers, and enforcing `--` / `-e` separators) and secured interactive rebase temp files (`0600`, UUID naming).
+- Added SSRF and HTTPS enforcement (`validate_provider_instance_url`, disabled redirects, 30s timeout) and RFC 3986 path-segment encoding for GitHub and GitLab clients.
+- Hardened `open_external_url` and `open_in_terminal` against Windows `cmd.exe` command injection, validated custom Git binary paths, tightened Tauri CSP, and expanded diagnostic secret redaction with `0600` log permissions.
+
+### Fixed
+- Fixed Tauri event listener leaks and concurrent registration races in `useStagingController` / `useWorkspaceManager`.
+- Fixed stale async response races and cross-repository Undo mutations in workspace, diff, graph, commit, branch, and provider controllers.
+- Fixed watcher thread leaks and over-broad ignore rules, porcelain v2 `-z`/whitespace parsing, binary diff false positives, staged/commit media diff loading, and UTF-8 slice panics.
+- Unified error formatting (`formatApplicationError`, `map_provider_http_error`, `stdout` fallback in `GitProcessExecutor`) so all UI and backend failures report clear root causes without `[object Object]` or raw JSON.
+- Added confirmation guard for destructive `dropStash` and moved `list_directory_folders` filesystem traversal to `spawn_blocking` with a 64 MB Git output cap.
+
+---
+
 ## [1.0.0] - 2026-11-21
 
 ### Added

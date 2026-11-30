@@ -37,22 +37,135 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const ALLOWED_HTML_TAGS = new Set([
+  'a',
+  'b',
+  'blockquote',
+  'br',
+  'code',
+  'del',
+  'details',
+  'div',
+  'em',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'hr',
+  'i',
+  'img',
+  'input',
+  'li',
+  'ol',
+  'p',
+  'pre',
+  's',
+  'span',
+  'strong',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'th',
+  'thead',
+  'tr',
+  'u',
+  'ul',
+])
+
+const ALLOWED_SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
+const ALLOWED_SAFE_IMAGE_PROTOCOLS = new Set(['http:', 'https:'])
+
+function isSafeUrl(rawUrl: string, allowedProtocols: Set<string>, allowRelativeHash: boolean): boolean {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+  if (allowRelativeHash && (trimmed.startsWith('#') || trimmed.startsWith('/'))) {
+    return !trimmed.startsWith('//')
+  }
+  try {
+    const parsed = new URL(trimmed)
+    return allowedProtocols.has(parsed.protocol)
+  } catch {
+    return false
+  }
+}
+
+function sanitizeDomNode(node: Node): void {
+  const children = Array.from(node.childNodes)
+  for (const child of children) {
+    if (child.nodeType === 1) {
+      const element = child as Element
+      const tagName = element.tagName.toLowerCase()
+      if (!ALLOWED_HTML_TAGS.has(tagName)) {
+        element.remove()
+        continue
+      }
+
+      const attributes = Array.from(element.attributes)
+      for (const attribute of attributes) {
+        const attrName = attribute.name.toLowerCase()
+        if (attrName.startsWith('on') || attrName === 'style' || attrName === 'srcdoc') {
+          element.removeAttribute(attribute.name)
+          continue
+        }
+
+        if (tagName === 'a') {
+          if (attrName === 'href') {
+            if (!isSafeUrl(attribute.value, ALLOWED_SAFE_LINK_PROTOCOLS, true)) {
+              element.setAttribute('href', '#')
+            }
+          } else if (attrName !== 'title' && attrName !== 'target' && attrName !== 'rel') {
+            element.removeAttribute(attribute.name)
+          }
+        } else if (tagName === 'img') {
+          if (attrName === 'src') {
+            if (!isSafeUrl(attribute.value, ALLOWED_SAFE_IMAGE_PROTOCOLS, false)) {
+              element.removeAttribute('src')
+            }
+          } else if (attrName !== 'alt' && attrName !== 'title') {
+            element.removeAttribute(attribute.name)
+          }
+        } else if (tagName === 'input') {
+          if (
+            attrName === 'type' &&
+            attribute.value.toLowerCase() !== 'checkbox'
+          ) {
+            element.remove()
+            break
+          }
+          if (attrName !== 'type' && attrName !== 'checked' && attrName !== 'disabled') {
+            element.removeAttribute(attribute.name)
+          }
+        } else if (attrName !== 'class' && attrName !== 'title' && attrName !== 'open') {
+          element.removeAttribute(attribute.name)
+        }
+      }
+
+      if (tagName === 'a') {
+        element.setAttribute('rel', 'noopener noreferrer')
+      }
+
+      sanitizeDomNode(element)
+    } else if (child.nodeType !== 3) {
+      child.remove()
+    }
+  }
+}
+
 /**
- * Strips script tags, iframe tags, and inline event handlers from HTML.
+ * Sanitizes parsed markdown HTML using a strict DOM tag/attribute/URL allowlist.
  */
-function sanitizeHtmlSimple(html: string): string {
-  return html
-    // Remove script and iframe tags completely
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/<embed\b[^<]*(?:(?!<\/embed>)<[^<]*)*<\/embed>/gi, '')
-    // Remove inline event handlers (onerror, onload, onclick, etc.)
-    .replace(/\s+on[a-z]+=(["']).*?\1/gi, '')
-    .replace(/\s+on[a-z]+=\S+/gi, '')
-    // Neutralize javascript: pseudo-protocols
-    .replace(/href=(["'])javascript:[^"']*\1/gi, 'href="#"')
-    .replace(/src=(["'])javascript:[^"']*\1/gi, 'src=""')
+function sanitizeHtmlWithAllowlist(html: string): string {
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(html)
+  }
+
+  const parser = new DOMParser()
+  const parsedDocument = parser.parseFromString(html, 'text/html')
+  sanitizeDomNode(parsedDocument.body)
+  return parsedDocument.body.innerHTML
 }
 
 /**
@@ -71,9 +184,9 @@ export function renderSafeMarkdown(markdownContent: string | null | undefined): 
       renderer: customRenderer,
     }) as string
 
-    return sanitizeHtmlSimple(rawHtml)
+    return sanitizeHtmlWithAllowlist(rawHtml)
   } catch {
-    return markdownContent
+    return escapeHtml(markdownContent)
   }
 }
 

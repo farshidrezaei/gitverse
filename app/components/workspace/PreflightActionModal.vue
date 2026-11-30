@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { useActionGuard } from '~/composables/useActionGuard'
+import { formatApplicationError } from '~/utils/tauriClient'
 
 const { preflightModal, closePreflightModal } = useActionGuard()
+const { notifyError } = useNotificationService()
 const { t } = useI18n()
 
 async function handleProceed(): Promise<void> {
@@ -12,6 +14,7 @@ async function handleProceed(): Promise<void> {
     closePreflightModal()
   } catch (error) {
     console.error('Failed to execute preflight suggested resolution:', error)
+    notifyError(t('errors.preflightResolutionFailed'), formatApplicationError(error))
   } finally {
     preflightModal.value.isExecutingResolution = false
   }

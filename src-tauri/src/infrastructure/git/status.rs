@@ -5,7 +5,8 @@ pub fn parse_porcelain_v2_status(raw_output: &str) -> DetailedRepositoryStatus {
     let mut status = DetailedRepositoryStatus::default();
 
     // Check if output is null-delimited or newline-delimited
-    let entries: Vec<&str> = if raw_output.contains('\0') {
+    let is_null_delimited = raw_output.contains('\0');
+    let entries: Vec<&str> = if is_null_delimited {
         raw_output.split('\0').filter(|s| !s.is_empty()).collect()
     } else {
         raw_output
@@ -17,7 +18,7 @@ pub fn parse_porcelain_v2_status(raw_output: &str) -> DetailedRepositoryStatus {
     let mut iterator = entries.iter().peekable();
 
     while let Some(entry) = iterator.next() {
-        let line = entry.trim();
+        let line = entry.trim_end_matches('\r');
         if line.is_empty() {
             continue;
         }
@@ -67,10 +68,10 @@ pub fn parse_porcelain_v2_status(raw_output: &str) -> DetailedRepositoryStatus {
         // Type 1: Ordinary changed entry
         // Format: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
         if line.starts_with("1 ") {
-            let tokens: Vec<&str> = line.split_whitespace().collect();
-            if tokens.len() >= 9 {
-                let xy = tokens[1];
-                let path = tokens[8..].join(" ");
+            let parts: Vec<&str> = line.splitn(9, ' ').collect();
+            if parts.len() == 9 {
+                let xy = parts[1];
+                let path = parts[8].to_string();
                 let staged_code = xy.chars().next().unwrap_or('.');
                 let unstaged_code = xy.chars().nth(1).unwrap_or('.');
 
@@ -108,17 +109,15 @@ pub fn parse_porcelain_v2_status(raw_output: &str) -> DetailedRepositoryStatus {
                 let unstaged_code = xy.chars().nth(1).unwrap_or('.');
 
                 let path_and_orig = parts[9];
-                let (path, orig_path) = if let Some((p, orig)) = path_and_orig.split_once('\t') {
-                    (p.trim().to_string(), Some(orig.trim().to_string()))
-                } else if let Some(next_token) = iterator.peek() {
-                    let next_str = next_token.to_string();
-                    let _ = iterator.next();
-                    (
-                        path_and_orig.trim().to_string(),
-                        Some(next_str.trim().to_string()),
-                    )
+                let (path, orig_path) = if is_null_delimited {
+                    let orig = iterator
+                        .next()
+                        .map(|next_token| next_token.trim_end_matches('\r').to_string());
+                    (path_and_orig.to_string(), orig)
+                } else if let Some((p, orig)) = path_and_orig.split_once('\t') {
+                    (p.to_string(), Some(orig.to_string()))
                 } else {
-                    (path_and_orig.trim().to_string(), None)
+                    (path_and_orig.to_string(), None)
                 };
 
                 if let Some(change_status) = map_porcelain_code_to_status(staged_code) {
@@ -143,9 +142,9 @@ pub fn parse_porcelain_v2_status(raw_output: &str) -> DetailedRepositoryStatus {
         // Type u: Unmerged / Conflicted entry
         // Format: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
         else if line.starts_with("u ") {
-            let tokens: Vec<&str> = line.split_whitespace().collect();
-            if tokens.len() >= 11 {
-                let path = tokens[10..].join(" ");
+            let parts: Vec<&str> = line.splitn(11, ' ').collect();
+            if parts.len() == 11 {
+                let path = parts[10].to_string();
                 status.conflicted_files.push(FileStatusEntry {
                     path,
                     original_path: None,

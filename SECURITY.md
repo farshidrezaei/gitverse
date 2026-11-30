@@ -39,10 +39,16 @@ GitVerse adheres to strict security standards codified in our engineering consti
 - If a secure keyring daemon is unavailable, memory-only session storage is used as a secure transient fallback.
 
 ### 2.4. Automatic Secret Redaction in Diagnostics
-- The application diagnostic logger automatically intercepts and redacts sensitive data before writing to disk or exporting bundles:
-  - Bearer tokens and Personal Access Tokens (`ghp_...`, `glpat-...`).
-  - Embedded HTTP Basic Authentication credentials in remote URLs (`https://user:password@host/repo.git`).
+- The application diagnostic logger automatically intercepts and redacts sensitive data before writing to disk (`0600` permissions on Unix, 5 MB rotation cap) or exporting bundles:
+  - Bearer, Basic, and `PRIVATE-TOKEN` headers, plus GitHub (`ghp_...`, `gho_...`, `ghs_...`, `ghu_...`, `ghr_...`, `github_pat_...`) and GitLab (`glpat-...`) Personal Access Tokens.
+  - Embedded HTTP Basic Authentication credentials in remote URLs (`https://user:password@host/repo.git`) and token query parameters.
   - SSH private keys and passphrase payloads.
+
+### 2.5. Path Containment, SSRF Protection & XSS Hardening
+- All repository file reads/writes (`read_file_text`, conflict resolution, diff media loading, external editor/file-manager openers) enforce strict canonical path containment within the active repository root.
+- Git CLI arguments are validated against flag injection (rejecting leading `-` and `ext::`/`fd::` remote helpers) and separated with `--` / `-e`.
+- Custom GitHub/GitLab instance URLs require `https://`, block loopback/private/link-local IPs, disable HTTP redirects, and enforce request timeouts.
+- Rendered markdown in pull request timelines and editors is sanitized via a strict DOM tag/attribute/protocol allowlist (`renderSafeMarkdown`) alongside a hardened Tauri CSP.
 
 ---
 

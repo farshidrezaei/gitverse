@@ -117,6 +117,7 @@ export function useCommitOperations() {
       await fetchReferences()
 
       // Provide immediate toast with Undo capability (soft/mixed reset of the revert commit)
+      const targetRepositoryPath = currentRepository.value.path
       notifyUndoable(
         t('commit.revertSuccess'),
         t('notifications.undoHint', { hash: commitHash.slice(0, 7) }),
@@ -128,13 +129,15 @@ export function useCommitOperations() {
               await invoke('reset_to_commit', {
                 commitHash: 'HEAD~1',
                 resetMode: 'mixed',
-                directoryPath: currentRepository.value?.path,
+                directoryPath: targetRepositoryPath,
               })
             }
             notifySuccess(t('commit.revertUndone'))
-            await fetchCommitGraph()
-            await fetchStatus()
-            await fetchReferences()
+            if (currentRepository.value?.path === targetRepositoryPath) {
+              await fetchCommitGraph()
+              await fetchStatus()
+              await fetchReferences()
+            }
           } catch (undoError) {
             console.error('Failed to undo revert commit:', undoError)
             notifyError(t('notifications.undoFailed'), formatApplicationError(undoError))
@@ -197,7 +200,7 @@ export function useCommitOperations() {
       return true
     } catch (error) {
       console.error('Failed to reset to commit:', error)
-      notifyError(t('commit.resetFailed'))
+      notifyError(t('commit.resetFailed'), formatApplicationError(error))
       return false
     } finally {
       isOperatingCommit.value = false

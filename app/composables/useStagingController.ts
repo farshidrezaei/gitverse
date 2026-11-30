@@ -8,6 +8,8 @@ export interface SelectedDiffTarget {
 }
 
 let unlistenStatusWatcher: (() => void) | null = null
+let statusRequestSequence = 0
+let listenerRegistrationSequence = 0
 
 export function useStagingController() {
   const { currentRepository } = useRepositoryWorkspace()
@@ -39,12 +41,21 @@ export function useStagingController() {
       return null
     }
 
+    const expectedPath = currentRepository.value.path
+    const requestSequence = ++statusRequestSequence
+
     try {
       if (await isTauriEnvironment()) {
         const { invoke } = await import('@tauri-apps/api/core')
         const status = await invoke<DetailedRepositoryStatus>('get_repository_status', {
-          directoryPath: currentRepository.value.path,
+          directoryPath: expectedPath,
         })
+        if (
+          requestSequence !== statusRequestSequence ||
+          currentRepository.value?.path !== expectedPath
+        ) {
+          return null
+        }
         repositoryStatus.value = status
         return status
       } else {
@@ -83,15 +94,29 @@ export function useStagingController() {
     }
   }
 
+  function teardownRealtimeListener(): void {
+    listenerRegistrationSequence += 1
+    if (unlistenStatusWatcher) {
+      unlistenStatusWatcher()
+      unlistenStatusWatcher = null
+    }
+  }
+
   async function setupRealtimeListener(): Promise<void> {
     if (await isTauriEnvironment()) {
+      const registrationSequence = ++listenerRegistrationSequence
       const { listen } = await import('@tauri-apps/api/event')
       if (unlistenStatusWatcher) {
         unlistenStatusWatcher()
+        unlistenStatusWatcher = null
       }
       const unlisten = await listen('repository://status-changed', async () => {
         await fetchStatus()
       })
+      if (registrationSequence !== listenerRegistrationSequence) {
+        unlisten()
+        return
+      }
       unlistenStatusWatcher = unlisten
     }
   }
@@ -122,7 +147,7 @@ export function useStagingController() {
         })
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     }
   }
@@ -153,7 +178,7 @@ export function useStagingController() {
         })
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     }
   }
@@ -184,7 +209,7 @@ export function useStagingController() {
         })
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     } finally {
       isOperatingStaging.value = false
@@ -217,7 +242,7 @@ export function useStagingController() {
         })
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     } finally {
       isOperatingStaging.value = false
@@ -241,7 +266,7 @@ export function useStagingController() {
       }
       notifySuccess(t('notifications.fileDiscarded', { path: filePath }))
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     }
   }
@@ -260,7 +285,7 @@ export function useStagingController() {
       await fetchStatus()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -282,7 +307,7 @@ export function useStagingController() {
       await fetchStatus()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -304,7 +329,7 @@ export function useStagingController() {
       await fetchStatus()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -332,7 +357,7 @@ export function useStagingController() {
       await fetchStatus()
       clearDiffSelection()
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     } finally {
       isOperatingStaging.value = false
@@ -407,6 +432,7 @@ export function useStagingController() {
     isOperatingStaging,
     fetchStatus,
     setupRealtimeListener,
+    teardownRealtimeListener,
     stageFile,
     unstageFile,
     stageAll,

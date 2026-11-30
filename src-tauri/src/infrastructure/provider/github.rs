@@ -81,19 +81,17 @@ impl GitHubClient {
     pub fn new(instance_url: Option<&str>) -> Result<Self, ApplicationError> {
         let api_base_url = match instance_url {
             Some(url) if !url.trim().is_empty() => {
-                let trimmed = url.trim().trim_end_matches('/');
-                if trimmed == "https://github.com" {
+                let normalized = super::validate_provider_instance_url(url)?;
+                if normalized == "https://github.com" {
                     DEFAULT_GITHUB_API_URL.to_string()
                 } else {
-                    format!("{}/api/v3", trimmed)
+                    format!("{}/api/v3", normalized)
                 }
             }
             _ => DEFAULT_GITHUB_API_URL.to_string(),
         };
 
-        let client = Client::builder().build().map_err(|error| {
-            ApplicationError::ProviderError(format!("Failed to build HTTP client: {}", error))
-        })?;
+        let client = super::build_hardened_http_client()?;
 
         Ok(Self {
             client,
@@ -139,18 +137,8 @@ impl GitHubClient {
             })?;
 
         let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(ApplicationError::AuthenticationError(
-                "Invalid GitHub token or insufficient scope".into(),
-            ));
-        }
-
         if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "GitHub API error (HTTP {}): {}",
-                status, error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "authentication", response).await);
         }
 
         let user_data: GitHubUserResponse = response.json().await.map_err(|error| {
@@ -288,11 +276,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch pull requests: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "fetch pull requests", response).await,
+            );
         }
 
         let raw_pulls: Vec<GitHubPullRequestResponse> = response.json().await.map_err(|error| {
@@ -381,7 +367,10 @@ impl GitHubClient {
     ) -> Result<Option<PipelineSummary>, ApplicationError> {
         let url = format!(
             "{}/repos/{}/{}/commits/{}/check-runs",
-            self.api_base_url, owner, repository, reference_or_sha
+            self.api_base_url,
+            super::percent_encode_path_segment(owner),
+            super::percent_encode_path_segment(repository),
+            super::percent_encode_path_segment(reference_or_sha)
         );
         let headers = self.build_headers(token)?;
 
@@ -487,11 +476,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch check runs: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "fetch check runs", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -568,11 +555,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch PR comments: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "fetch PR comments", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -645,11 +630,7 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to post comment: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "post comment", response).await);
         }
 
         #[derive(Deserialize)]
@@ -708,11 +689,7 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch PR files: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "fetch PR files", response).await);
         }
 
         #[derive(Deserialize)]
@@ -789,11 +766,7 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to submit review: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "submit review", response).await);
         }
 
         Ok(true)
@@ -853,23 +826,21 @@ impl GitHubClient {
         }
 
         let status = response.status();
-        let payload: GitHubMergeApiResponse =
-            response.json().await.unwrap_or(GitHubMergeApiResponse {
-                sha: None,
-                merged: Some(status.is_success()),
-                message: None,
-            });
-
-        if !status.is_success() && payload.merged != Some(true) {
+        if !status.is_success() {
+            let payload: Option<GitHubMergeApiResponse> = response.json().await.ok();
             return Err(ApplicationError::ProviderError(
                 payload
-                    .message
-                    .unwrap_or_else(|| "Failed to merge pull request".into()),
+                    .and_then(|item| item.message)
+                    .unwrap_or_else(|| format!("Failed to merge pull request (HTTP {})", status)),
             ));
         }
 
+        let payload: GitHubMergeApiResponse = response.json().await.map_err(|error| {
+            ApplicationError::ProviderError(format!("Invalid GitHub merge response: {}", error))
+        })?;
+
         Ok(PullRequestMergeResult {
-            is_merged: payload.merged.unwrap_or(true),
+            is_merged: payload.merged.unwrap_or(false),
             message: payload
                 .message
                 .unwrap_or_else(|| "Pull request merged successfully".into()),
@@ -916,11 +887,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to update PR state: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "update PR state", response).await,
+            );
         }
 
         Ok(true)
@@ -934,20 +903,25 @@ impl GitHubClient {
         repository: &str,
         branch: Option<&str>,
     ) -> Result<Vec<WorkflowRun>, ApplicationError> {
-        let mut url = format!(
-            "{}/repos/{}/{}/actions/runs?per_page=30",
-            self.api_base_url, owner, repository
+        let url = format!(
+            "{}/repos/{}/{}/actions/runs",
+            self.api_base_url,
+            super::percent_encode_path_segment(owner),
+            super::percent_encode_path_segment(repository)
         );
+        let headers = self.build_headers(token)?;
+
+        let mut query_params: Vec<(&str, &str)> = vec![("per_page", "30")];
         if let Some(branch_name) = branch
             && !branch_name.trim().is_empty()
         {
-            url.push_str(&format!("&branch={}", branch_name.trim()));
+            query_params.push(("branch", branch_name.trim()));
         }
-        let headers = self.build_headers(token)?;
 
         let response = self
             .client
             .get(&url)
+            .query(&query_params)
             .headers(headers)
             .send()
             .await
@@ -956,11 +930,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch workflow runs: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "fetch workflow runs", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -1063,11 +1035,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch workflow jobs: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "fetch workflow jobs", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -1191,11 +1161,7 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to rerun workflow: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "rerun workflow", response).await);
         }
 
         Ok(true)
@@ -1226,11 +1192,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to cancel workflow run: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "cancel workflow run", response).await,
+            );
         }
 
         Ok(true)
@@ -1261,11 +1225,7 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch job logs: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitHub", "fetch job logs", response).await);
         }
 
         let logs = response.text().await.unwrap_or_default();
@@ -1315,11 +1275,9 @@ impl GitHubClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to create pull request: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitHub", "create pull request", response).await,
+            );
         }
 
         let raw: GitHubPullRequestResponse = response.json().await.map_err(|error| {

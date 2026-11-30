@@ -101,7 +101,15 @@ impl CredentialStore {
     pub fn delete_token(&self, account_identifier: &str) -> Result<(), ApplicationError> {
         let entry = Entry::new(&self.service_name, account_identifier);
         if let Ok(keyring_entry) = entry {
-            let _ = keyring_entry.delete_credential();
+            match keyring_entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(error) => {
+                    return Err(ApplicationError::PersistenceError(format!(
+                        "Failed to delete credential from OS keyring: {}",
+                        error
+                    )));
+                }
+            }
         }
 
         let mut fallback = self.fallback_store.lock().map_err(|_| {

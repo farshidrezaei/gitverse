@@ -36,11 +36,11 @@ pub fn parse_file_history_output(raw_output: &str, file_path: &str) -> FileHisto
                     change_status: "M".to_string(), // Default to modified if status line missing
                 });
             }
-        } else if let Some(ref mut entry) = pending_entry {
+        } else if let Some(mut entry) = pending_entry.take() {
             // This is a status line like "M\tsrc/domain/mod.rs" or "A\tpath" or "R100\told\tnew"
             let status_code = trimmed_line.split_whitespace().next().unwrap_or("M");
             entry.change_status = status_code.to_string();
-            revisions.push(pending_entry.take().unwrap());
+            revisions.push(entry);
         }
     }
 

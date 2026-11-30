@@ -1,6 +1,8 @@
 import type { FileBlame, FileDiff } from '~/types/repository'
 import { formatApplicationError } from '~/utils/tauriClient'
 
+let diffRequestSequence = 0
+
 export function useDiffViewer() {
   const { currentRepository } = useRepositoryWorkspace()
   const currentDiff = useState<FileDiff | null>('workspace-current-diff', () => null)
@@ -20,6 +22,8 @@ export function useDiffViewer() {
       return null
     }
 
+    const expectedPath = currentRepository.value.path
+    const requestSequence = ++diffRequestSequence
     isLoadingDiff.value = true
     try {
       if (await isTauriEnvironment()) {
@@ -27,8 +31,14 @@ export function useDiffViewer() {
         const diff = await invoke<FileDiff>('get_file_diff', {
           filePath,
           isStaged,
-          directoryPath: currentRepository.value.path,
+          directoryPath: expectedPath,
         })
+        if (
+          requestSequence !== diffRequestSequence ||
+          currentRepository.value?.path !== expectedPath
+        ) {
+          return null
+        }
         currentDiff.value = diff
         return diff
       } else {

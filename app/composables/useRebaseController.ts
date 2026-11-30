@@ -28,8 +28,8 @@ export function useRebaseController() {
     notificationService?.notifySuccess(message)
   }
 
-  function notifyError(message: string): void {
-    notificationService?.notifyError(message)
+  function notifyError(title: string, errorOrMessage?: unknown): void {
+    notificationService?.notifyError(title, errorOrMessage)
   }
 
   function translate(key: string, parameters?: Record<string, unknown>): string {
@@ -80,7 +80,7 @@ export function useRebaseController() {
       }
     } catch (error) {
       console.error('Failed to load commits for interactive rebase:', error)
-      notifyError(translate('rebase.fetchCommitsFailed'))
+      notifyError(translate('rebase.fetchCommitsFailed'), formatApplicationError(error))
       return []
     } finally {
       isRebasing.value = false

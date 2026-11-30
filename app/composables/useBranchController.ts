@@ -1,3 +1,4 @@
+import { formatApplicationError } from '~/utils/tauriClient'
 import type { MergeBranchOutcome, RebaseBranchOutcome, RepositoryReferences } from '~/types/repository'
 import { useRepositoryWorkspace } from '~/composables/useRepositoryWorkspace'
 import { useActionHistory } from '~/composables/useActionHistory'
@@ -47,7 +48,10 @@ export function useBranchController() {
     if (import.meta.client && currentRepository.value) {
       try {
         const stored = localStorage.getItem(getFavoritesStorageKey())
-        favoriteBranches.value = stored ? JSON.parse(stored) : []
+        const parsed = stored ? JSON.parse(stored) : []
+        favoriteBranches.value = Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === 'string')
+          : []
       } catch (error) {
         console.error('Failed to load favorite branches:', error)
         favoriteBranches.value = []
@@ -164,8 +168,7 @@ export function useBranchController() {
       await fetchReferences()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to checkout ${branchName}`
-      notifyError(t('common.error'), errorMessage)
+      notifyError(t('common.error'), formatApplicationError(error))
       return false
     } finally {
       isOperatingBranches.value = false
@@ -188,8 +191,7 @@ export function useBranchController() {
       await fetchReferences()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to create branch ${branchName}`
-      notifyError(t('common.error'), errorMessage)
+      notifyError(t('common.error'), formatApplicationError(error))
       return false
     } finally {
       isOperatingBranches.value = false
@@ -227,8 +229,12 @@ export function useBranchController() {
       }
       await fetchReferences()
 
-      // Undo function: recreate branch at exact commit hash
+      // Undo function: recreate branch at exact commit hash in the original repository
+      const targetRepositoryPath = currentRepository.value.path
       const undoAction = async () => {
+        if (currentRepository.value?.path !== targetRepositoryPath) {
+          return
+        }
         const restored = await createBranch(branchName, savedHeadCommitHash || undefined)
         if (restored) {
           notifySuccess(t('notifications.branchRestored', { name: branchName }))
@@ -239,7 +245,9 @@ export function useBranchController() {
         title: t('notifications.branchDeleted', { name: branchName }),
         undo: undoAction,
         redo: async () => {
-          await deleteBranch(branchName, true)
+          if (currentRepository.value?.path === targetRepositoryPath) {
+            await deleteBranch(branchName, true)
+          }
         },
       })
 
@@ -253,7 +261,7 @@ export function useBranchController() {
 
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to delete branch ${branchName}`
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -323,7 +331,7 @@ export function useBranchController() {
       await fetchCommitGraph()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to merge ${branchName}`
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       await fetchStatus()
       return false
@@ -393,7 +401,7 @@ export function useBranchController() {
       await fetchCommitGraph()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to rebase onto ${upstreamBranch}`
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       await fetchStatus()
       return false
@@ -436,7 +444,7 @@ export function useBranchController() {
       await fetchCommitGraph()
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : `Failed to rename branch ${oldName}`
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {

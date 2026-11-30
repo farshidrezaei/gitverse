@@ -36,7 +36,7 @@ export function useStashController() {
       }
     } catch (error) {
       console.error('Failed to fetch stash records:', error)
-      notifyError(t('stash.fetchFailed'))
+      notifyError(t('stash.fetchFailed'), formatApplicationError(error))
       return []
     } finally {
       isLoadingStashes.value = false
@@ -100,7 +100,7 @@ export function useStashController() {
       return true
     } catch (error) {
       console.error('Failed to apply stash:', error)
-      notifyError(t('stash.applyFailed'))
+      notifyError(t('stash.applyFailed'), formatApplicationError(error))
       return false
     } finally {
       isLoadingStashes.value = false
@@ -127,7 +127,7 @@ export function useStashController() {
       return true
     } catch (error) {
       console.error('Failed to pop stash:', error)
-      notifyError(t('stash.popFailed'))
+      notifyError(t('stash.popFailed'), formatApplicationError(error))
       return false
     } finally {
       isLoadingStashes.value = false
@@ -136,6 +136,17 @@ export function useStashController() {
 
   async function dropStash(stashIndex: number): Promise<boolean> {
     if (!currentRepository.value) {
+      return false
+    }
+
+    const { confirmStandard } = useConfirmationDialog()
+    const isConfirmed = await confirmStandard({
+      title: t('stash.dropConfirmTitle'),
+      description: t('stash.dropConfirmDescription', { stash: `stash@{${stashIndex}}` }),
+      confirmLabel: t('stash.drop'),
+      variant: 'danger',
+    })
+    if (!isConfirmed) {
       return false
     }
 

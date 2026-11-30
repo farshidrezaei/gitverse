@@ -54,10 +54,13 @@ async function handleRerunAll(): Promise<void> {
       notifySuccess(t('provider.actions.rerunTriggered'))
       await loadJobs()
     } else {
-      notifyError(t('provider.actions.rerunFailed'))
+      notifyError(
+        t('provider.actions.rerunFailed'),
+        providerController.errorMessage.value || undefined
+      )
     }
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('provider.actions.rerunFailed'), error)
   } finally {
     isActionRunning.value = false
   }
@@ -76,10 +79,13 @@ async function handleRerunFailed(): Promise<void> {
       notifySuccess(t('provider.actions.rerunTriggered'))
       await loadJobs()
     } else {
-      notifyError(t('provider.actions.rerunFailed'))
+      notifyError(
+        t('provider.actions.rerunFailed'),
+        providerController.errorMessage.value || undefined
+      )
     }
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('provider.actions.rerunFailed'), error)
   } finally {
     isActionRunning.value = false
   }
@@ -97,10 +103,13 @@ async function handleCancelRun(): Promise<void> {
       notifySuccess(t('provider.actions.cancelSuccess'))
       await loadJobs()
     } else {
-      notifyError(t('provider.actions.cancelFailed'))
+      notifyError(
+        t('provider.actions.cancelFailed'),
+        providerController.errorMessage.value || undefined
+      )
     }
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('provider.actions.cancelFailed'), error)
   } finally {
     isActionRunning.value = false
   }

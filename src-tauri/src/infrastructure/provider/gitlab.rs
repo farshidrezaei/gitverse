@@ -76,19 +76,17 @@ impl GitLabClient {
     pub fn new(instance_url: Option<&str>) -> Result<Self, ApplicationError> {
         let api_base_url = match instance_url {
             Some(url) if !url.trim().is_empty() => {
-                let trimmed = url.trim().trim_end_matches('/');
-                if trimmed == "https://gitlab.com" {
+                let normalized = super::validate_provider_instance_url(url)?;
+                if normalized == "https://gitlab.com" {
                     DEFAULT_GITLAB_API_URL.to_string()
                 } else {
-                    format!("{}/api/v4", trimmed)
+                    format!("{}/api/v4", normalized)
                 }
             }
             _ => DEFAULT_GITLAB_API_URL.to_string(),
         };
 
-        let client = Client::builder().build().map_err(|error| {
-            ApplicationError::ProviderError(format!("Failed to build HTTP client: {}", error))
-        })?;
+        let client = super::build_hardened_http_client()?;
 
         Ok(Self {
             client,
@@ -132,18 +130,8 @@ impl GitLabClient {
             })?;
 
         let status = response.status();
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(ApplicationError::AuthenticationError(
-                "Invalid GitLab token or insufficient permissions".into(),
-            ));
-        }
-
         if !status.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "GitLab API error (HTTP {}): {}",
-                status, error_text
-            )));
+            return Err(super::map_provider_http_error("GitLab", "authentication", response).await);
         }
 
         let user_data: GitLabUserResponse = response.json().await.map_err(|error| {
@@ -284,11 +272,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch merge requests: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "fetch merge requests", response).await,
+            );
         }
 
         let raw_mrs: Vec<GitLabMergeRequestResponse> = response.json().await.map_err(|error| {
@@ -458,11 +444,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch pipeline jobs: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "fetch pipeline jobs", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -540,11 +524,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch MR comments: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "fetch MR comments", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -619,11 +601,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to post MR comment: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "post MR comment", response).await,
+            );
         }
 
         #[derive(Deserialize)]
@@ -682,11 +662,7 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to fetch MR diffs: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitLab", "fetch MR diffs", response).await);
         }
 
         #[derive(Deserialize)]
@@ -773,11 +749,9 @@ impl GitLabClient {
                     })?;
 
                 if !response.status().is_success() {
-                    let error_text = response.text().await.unwrap_or_default();
-                    return Err(ApplicationError::ProviderError(format!(
-                        "Failed to approve MR: {}",
-                        error_text
-                    )));
+                    return Err(
+                        super::map_provider_http_error("GitLab", "approve MR", response).await,
+                    );
                 }
             }
             "REQUEST_CHANGES" => {
@@ -785,7 +759,23 @@ impl GitLabClient {
                     "{}/projects/{}/merge_requests/{}/unapprove",
                     self.api_base_url, encoded_project, mr_iid
                 );
-                let _ = self.client.post(&url).headers(headers.clone()).send().await;
+                let response = self
+                    .client
+                    .post(&url)
+                    .headers(headers.clone())
+                    .send()
+                    .await
+                    .map_err(|error| {
+                        ApplicationError::ProviderError(format!("GitLab network error: {}", error))
+                    })?;
+                if !response.status().is_success() {
+                    return Err(super::map_provider_http_error(
+                        "GitLab",
+                        "unapprove merge request",
+                        response,
+                    )
+                    .await);
+                }
             }
             _ => {}
         }
@@ -845,23 +835,21 @@ impl GitLabClient {
         }
 
         let status = response.status();
-        let payload: GitLabMergeApiResponse =
-            response.json().await.unwrap_or(GitLabMergeApiResponse {
-                state: None,
-                merge_commit_sha: None,
-                message: None,
-            });
-
-        if !status.is_success() && payload.state.as_deref() != Some("merged") {
+        if !status.is_success() {
+            let payload: Option<GitLabMergeApiResponse> = response.json().await.ok();
             return Err(ApplicationError::ProviderError(
                 payload
-                    .message
-                    .unwrap_or_else(|| "Failed to merge merge request".into()),
+                    .and_then(|item| item.message)
+                    .unwrap_or_else(|| format!("Failed to merge merge request (HTTP {})", status)),
             ));
         }
 
+        let payload: GitLabMergeApiResponse = response.json().await.map_err(|error| {
+            ApplicationError::ProviderError(format!("Invalid GitLab merge response: {}", error))
+        })?;
+
         Ok(PullRequestMergeResult {
-            is_merged: true,
+            is_merged: payload.state.as_deref() == Some("merged"),
             message: payload
                 .message
                 .unwrap_or_else(|| "Merge request merged successfully".into()),
@@ -906,11 +894,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to update MR state: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "update MR state", response).await,
+            );
         }
 
         Ok(true)
@@ -925,24 +911,26 @@ impl GitLabClient {
         per_page: u32,
     ) -> Result<Vec<WorkflowRun>, ApplicationError> {
         let encoded_project = urlencoding_simple(project_full_name);
-        let mut url = format!(
+        let url = format!(
             "{}/projects/{}/pipelines?page={}&per_page={}",
             self.api_base_url,
             encoded_project,
             page.max(1),
             per_page.clamp(1, 100)
         );
+        let mut query_params: Vec<(&str, &str)> = Vec::new();
         if let Some(status) = status_filter
             && !status.is_empty()
             && status != "all"
         {
-            url.push_str(&format!("&status={}", status));
+            query_params.push(("status", status));
         }
 
         let headers = self.build_headers(token)?;
         let response = self
             .client
             .get(&url)
+            .query(&query_params)
             .headers(headers)
             .send()
             .await
@@ -951,11 +939,12 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to list GitLab pipelines: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error(
+                "GitLab",
+                "list GitLab pipelines",
+                response,
+            )
+            .await);
         }
 
         #[derive(Deserialize)]
@@ -1024,7 +1013,8 @@ impl GitLabClient {
                     status,
                     conclusion,
                     event: pipeline.source.unwrap_or_else(|| "push".to_string()),
-                    run_number: pipeline.iid.unwrap_or(pipeline.id) as u32,
+                    run_number: u32::try_from(pipeline.iid.unwrap_or(pipeline.id))
+                        .unwrap_or(u32::MAX),
                     author_username: String::new(),
                     author_avatar_url: None,
                     created_at_timestamp: created_timestamp,
@@ -1061,11 +1051,12 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to get GitLab pipeline jobs: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error(
+                "GitLab",
+                "get GitLab pipeline jobs",
+                response,
+            )
+            .await);
         }
 
         #[derive(Deserialize)]
@@ -1155,11 +1146,7 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to retry pipeline: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error("GitLab", "retry pipeline", response).await);
         }
 
         Ok(true)
@@ -1189,11 +1176,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to cancel pipeline: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "cancel pipeline", response).await,
+            );
         }
 
         Ok(true)
@@ -1223,11 +1208,9 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to get GitLab job trace: {}",
-                error_text
-            )));
+            return Err(
+                super::map_provider_http_error("GitLab", "get GitLab job trace", response).await,
+            );
         }
 
         let trace = response.text().await.unwrap_or_default();
@@ -1285,11 +1268,12 @@ impl GitLabClient {
             })?;
 
         if !response.status().is_success() {
-            let error_text = response.text().await.unwrap_or_default();
-            return Err(ApplicationError::ProviderError(format!(
-                "Failed to create GitLab merge request: {}",
-                error_text
-            )));
+            return Err(super::map_provider_http_error(
+                "GitLab",
+                "create GitLab merge request",
+                response,
+            )
+            .await);
         }
 
         #[derive(Deserialize)]
@@ -1350,5 +1334,5 @@ impl GitLabClient {
 }
 
 fn urlencoding_simple(raw: &str) -> String {
-    raw.replace('/', "%2F")
+    super::percent_encode_path_segment(raw)
 }

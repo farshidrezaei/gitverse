@@ -14,7 +14,18 @@ import type {
   WorkflowRun,
   WorkflowJob,
 } from '~/types/provider'
-import { invokeTauriCommand } from '~/utils/tauriClient'
+import { formatApplicationError, invokeTauriCommand } from '~/utils/tauriClient'
+
+let repositoriesRequestSequence = 0
+let pullRequestsRequestSequence = 0
+
+function parseSafePositiveInteger(id: string | number): number | null {
+  const numeric = typeof id === 'number' ? id : Number(id)
+  if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+    return null
+  }
+  return numeric
+}
 
 export function useProviderController() {
   const accounts = useState<ProviderAccount[]>('provider-accounts', () => [])
@@ -34,7 +45,7 @@ export function useProviderController() {
       accounts.value = result || []
       return accounts.value
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     } finally {
       isLoading.value = false
@@ -52,7 +63,7 @@ export function useProviderController() {
       await loadAccounts()
       return account
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       throw error
     } finally {
       isConnecting.value = false
@@ -70,7 +81,7 @@ export function useProviderController() {
       await loadAccounts()
       return account
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       throw error
     } finally {
       isConnecting.value = false
@@ -86,10 +97,14 @@ export function useProviderController() {
       })
       if (isSuccess) {
         accounts.value = accounts.value.filter((item) => item.id !== accountIdentifier)
+        remoteRepositories.value = []
+        pullRequests.value = []
+        cachedPullRequestFiles.value = {}
+        cachedCheckRuns.value = {}
       }
       return isSuccess
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return false
     } finally {
       isLoading.value = false
@@ -97,6 +112,7 @@ export function useProviderController() {
   }
 
   async function fetchRepositories(accountIdentifier: string, page = 1, perPage = 30): Promise<RemoteProjectRepository[]> {
+    const requestSequence = ++repositoriesRequestSequence
     isLoading.value = true
     errorMessage.value = null
     try {
@@ -105,10 +121,13 @@ export function useProviderController() {
         page,
         perPage,
       })
+      if (requestSequence !== repositoriesRequestSequence) {
+        return []
+      }
       remoteRepositories.value = repositories || []
       return remoteRepositories.value
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     } finally {
       isLoading.value = false
@@ -122,6 +141,7 @@ export function useProviderController() {
     page?: number,
     perPage?: number,
   ): Promise<RemotePullRequest[]> {
+    const requestSequence = ++pullRequestsRequestSequence
     isLoading.value = true
     pullRequests.value = []
     errorMessage.value = null
@@ -133,10 +153,13 @@ export function useProviderController() {
         page: page || null,
         perPage: perPage || null,
       })
+      if (requestSequence !== pullRequestsRequestSequence) {
+        return []
+      }
       pullRequests.value = result || []
       return pullRequests.value
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     } finally {
       isLoading.value = false
@@ -195,7 +218,7 @@ export function useProviderController() {
       })
       return result || []
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     }
   }
@@ -214,7 +237,7 @@ export function useProviderController() {
         body,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return null
     }
   }
@@ -238,7 +261,7 @@ export function useProviderController() {
       cachedPullRequestFiles.value[cacheKey] = files
       return files
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     }
   }
@@ -259,7 +282,7 @@ export function useProviderController() {
         body: body || null,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return false
     }
   }
@@ -284,7 +307,7 @@ export function useProviderController() {
         deleteSourceBranch: deleteSourceBranch ?? null,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return null
     }
   }
@@ -303,7 +326,7 @@ export function useProviderController() {
         newState,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return false
     }
   }
@@ -325,7 +348,7 @@ export function useProviderController() {
       })
       return runs || []
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     }
   }
@@ -335,15 +358,20 @@ export function useProviderController() {
     repositoryFullName: string,
     runId: string | number,
   ): Promise<WorkflowJob[]> {
+    const parsedRunId = parseSafePositiveInteger(runId)
+    if (parsedRunId === null) {
+      errorMessage.value = 'Invalid workflow run ID'
+      return []
+    }
     try {
       const jobs = await invokeTauriCommand<WorkflowJob[]>('get_workflow_run_jobs', {
         accountIdentifier,
         repositoryFullName,
-        runId: Number(runId),
+        runId: parsedRunId,
       })
       return jobs || []
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return []
     }
   }
@@ -354,15 +382,20 @@ export function useProviderController() {
     runId: string | number,
     failedJobsOnly: boolean = false,
   ): Promise<boolean> {
+    const parsedRunId = parseSafePositiveInteger(runId)
+    if (parsedRunId === null) {
+      errorMessage.value = 'Invalid workflow run ID'
+      return false
+    }
     try {
       return await invokeTauriCommand<boolean>('rerun_workflow_run', {
         accountIdentifier,
         repositoryFullName,
-        runId: Number(runId),
+        runId: parsedRunId,
         failedJobsOnly,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return false
     }
   }
@@ -372,14 +405,19 @@ export function useProviderController() {
     repositoryFullName: string,
     runId: string | number,
   ): Promise<boolean> {
+    const parsedRunId = parseSafePositiveInteger(runId)
+    if (parsedRunId === null) {
+      errorMessage.value = 'Invalid workflow run ID'
+      return false
+    }
     try {
       return await invokeTauriCommand<boolean>('cancel_workflow_run', {
         accountIdentifier,
         repositoryFullName,
-        runId: Number(runId),
+        runId: parsedRunId,
       })
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return false
     }
   }
@@ -389,15 +427,20 @@ export function useProviderController() {
     repositoryFullName: string,
     jobId: string | number,
   ): Promise<string> {
+    const parsedJobId = parseSafePositiveInteger(jobId)
+    if (parsedJobId === null) {
+      errorMessage.value = 'Invalid workflow job ID'
+      return ''
+    }
     try {
       const logs = await invokeTauriCommand<string>('get_workflow_job_logs', {
         accountIdentifier,
         repositoryFullName,
-        jobId: Number(jobId),
+        jobId: parsedJobId,
       })
       return logs || ''
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return ''
     }
   }
@@ -426,7 +469,7 @@ export function useProviderController() {
       }
       return newPr
     } catch (error) {
-      errorMessage.value = String(error)
+      errorMessage.value = formatApplicationError(error)
       return null
     }
   }

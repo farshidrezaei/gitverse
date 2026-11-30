@@ -7,6 +7,7 @@ use tokio::process::Command;
 
 const DEFAULT_LOCAL_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_NETWORK_COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_GIT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Determines appropriate execution timeout based on command arguments.
 fn resolve_command_timeout(arguments: &[&str]) -> Duration {
@@ -153,37 +154,69 @@ impl GitProcessExecutor {
             crate::infrastructure::diagnostics::sanitize_sensitive_string(&debug_command)
         );
 
-        // Standardize locale to C for predictable, machine-readable output
+        // Standardize locale to C and disable interactive prompts
         command.env("LC_ALL", "C");
+        command.env("GIT_TERMINAL_PROMPT", "0");
         command.kill_on_drop(true);
 
         let timeout_duration = resolve_command_timeout(arguments);
         let execution_result = tokio::time::timeout(timeout_duration, command.output())
             .await
             .map_err(|_| {
-                let message = format!(
+                let raw_message = format!(
                     "Command 'git {:?}' timed out after {:?}",
                     arguments, timeout_duration
                 );
+                let message =
+                    crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_message);
                 crate::infrastructure::diagnostics::append_diagnostic_log("error", &message);
                 ApplicationError::TimeoutOrCancelled(message)
             })?
             .map_err(|error| {
-                let message = format!("Failed to spawn process {:?}: {}", current_path, error);
+                let raw_message = format!("Failed to spawn process {:?}: {}", current_path, error);
+                let message =
+                    crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_message);
                 crate::infrastructure::diagnostics::append_diagnostic_log("error", &message);
                 ApplicationError::FilesystemError(message)
             })?;
 
         if !execution_result.status.success() {
-            let stderr = String::from_utf8_lossy(&execution_result.stderr)
+            let raw_stderr = String::from_utf8_lossy(&execution_result.stderr)
                 .trim()
                 .to_string();
+            let raw_stdout = String::from_utf8_lossy(&execution_result.stdout)
+                .trim()
+                .to_string();
+            let raw_detail = if !raw_stderr.is_empty() {
+                raw_stderr
+            } else {
+                raw_stdout
+            };
             let exit_code = execution_result.status.code().unwrap_or(-1);
-            let message = format!("Git command failed (exit code {}): {}", exit_code, stderr);
+            let detail = if raw_detail.is_empty() {
+                format!(
+                    "Git command '{}' exited with status {}",
+                    arguments.first().copied().unwrap_or("git"),
+                    exit_code
+                )
+            } else {
+                crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_detail)
+            };
+            let message = format!("Git command failed (exit code {}): {}", exit_code, detail);
             crate::infrastructure::diagnostics::append_diagnostic_log("warn", &message);
             return Err(ApplicationError::GitExecutionFailed {
                 exit_code,
-                message: stderr,
+                message: detail,
+            });
+        }
+
+        if execution_result.stdout.len() > MAX_GIT_OUTPUT_BYTES {
+            return Err(ApplicationError::GitExecutionFailed {
+                exit_code: 0,
+                message: format!(
+                    "Git output exceeded maximum allowed size ({} MB)",
+                    MAX_GIT_OUTPUT_BYTES / (1024 * 1024)
+                ),
             });
         }
 
@@ -208,16 +241,20 @@ impl GitProcessExecutor {
         }
 
         command.env("LC_ALL", "C");
+        command.env("GIT_TERMINAL_PROMPT", "0");
         command.kill_on_drop(true);
 
         let timeout_duration = resolve_command_timeout(arguments);
         let execution_result = tokio::time::timeout(timeout_duration, command.output())
             .await
             .map_err(|_| {
-                ApplicationError::TimeoutOrCancelled(format!(
+                let raw_message = format!(
                     "Command 'git {:?}' timed out after {:?}",
                     arguments, timeout_duration
-                ))
+                );
+                ApplicationError::TimeoutOrCancelled(
+                    crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_message),
+                )
             })?
             .map_err(|error| {
                 ApplicationError::FilesystemError(format!(
@@ -255,6 +292,7 @@ impl GitProcessExecutor {
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
         command.env("LC_ALL", "C");
+        command.env("GIT_TERMINAL_PROMPT", "0");
         command.kill_on_drop(true);
 
         let mut child = command.spawn().map_err(|error| {
@@ -274,10 +312,13 @@ impl GitProcessExecutor {
         let execution_result = tokio::time::timeout(timeout_duration, child.wait_with_output())
             .await
             .map_err(|_| {
-                ApplicationError::TimeoutOrCancelled(format!(
+                let raw_message = format!(
                     "Command 'git {:?}' timed out after {:?}",
                     arguments, timeout_duration
-                ))
+                );
+                ApplicationError::TimeoutOrCancelled(
+                    crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_message),
+                )
             })?
             .map_err(|error| {
                 ApplicationError::FilesystemError(format!(
@@ -287,18 +328,45 @@ impl GitProcessExecutor {
             })?;
 
         if !execution_result.status.success() {
-            let stderr = String::from_utf8_lossy(&execution_result.stderr)
+            let raw_stderr = String::from_utf8_lossy(&execution_result.stderr)
                 .trim()
                 .to_string();
+            let raw_stdout = String::from_utf8_lossy(&execution_result.stdout)
+                .trim()
+                .to_string();
+            let raw_detail = if !raw_stderr.is_empty() {
+                raw_stderr
+            } else {
+                raw_stdout
+            };
             let exit_code = execution_result.status.code().unwrap_or(-1);
+            let detail = if raw_detail.is_empty() {
+                format!(
+                    "Git command '{}' exited with status {}",
+                    arguments.first().copied().unwrap_or("git"),
+                    exit_code
+                )
+            } else {
+                crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_detail)
+            };
             let message = format!(
                 "Git command with stdin failed (exit code {}): {}",
-                exit_code, stderr
+                exit_code, detail
             );
             crate::infrastructure::diagnostics::append_diagnostic_log("warn", &message);
             return Err(ApplicationError::GitExecutionFailed {
                 exit_code,
-                message: stderr,
+                message: detail,
+            });
+        }
+
+        if execution_result.stdout.len() > MAX_GIT_OUTPUT_BYTES {
+            return Err(ApplicationError::GitExecutionFailed {
+                exit_code: 0,
+                message: format!(
+                    "Git output exceeded maximum allowed size ({} MB)",
+                    MAX_GIT_OUTPUT_BYTES / (1024 * 1024)
+                ),
             });
         }
 
@@ -322,16 +390,21 @@ impl GitProcessExecutor {
             command.arg(argument);
         }
 
+        command.env("LC_ALL", "C");
+        command.env("GIT_TERMINAL_PROMPT", "0");
         command.kill_on_drop(true);
 
         let timeout_duration = resolve_command_timeout(arguments);
         let execution_result = tokio::time::timeout(timeout_duration, command.output())
             .await
             .map_err(|_| {
-                ApplicationError::TimeoutOrCancelled(format!(
+                let raw_message = format!(
                     "Command 'git {:?}' timed out after {:?}",
                     arguments, timeout_duration
-                ))
+                );
+                ApplicationError::TimeoutOrCancelled(
+                    crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_message),
+                )
             })?
             .map_err(|error| {
                 ApplicationError::FilesystemError(format!(
@@ -341,18 +414,45 @@ impl GitProcessExecutor {
             })?;
 
         if !execution_result.status.success() {
-            let stderr = String::from_utf8_lossy(&execution_result.stderr)
+            let raw_stderr = String::from_utf8_lossy(&execution_result.stderr)
                 .trim()
                 .to_string();
+            let raw_stdout = String::from_utf8_lossy(&execution_result.stdout)
+                .trim()
+                .to_string();
+            let raw_detail = if !raw_stderr.is_empty() {
+                raw_stderr
+            } else {
+                raw_stdout
+            };
             let exit_code = execution_result.status.code().unwrap_or(-1);
+            let detail = if raw_detail.is_empty() {
+                format!(
+                    "Git command '{}' exited with status {}",
+                    arguments.first().copied().unwrap_or("git"),
+                    exit_code
+                )
+            } else {
+                crate::infrastructure::diagnostics::sanitize_sensitive_string(&raw_detail)
+            };
             let message = format!(
-                "Git command with stdin failed (exit code {}): {}",
-                exit_code, stderr
+                "Git raw command failed (exit code {}): {}",
+                exit_code, detail
             );
             crate::infrastructure::diagnostics::append_diagnostic_log("warn", &message);
             return Err(ApplicationError::GitExecutionFailed {
                 exit_code,
-                message: stderr,
+                message: detail,
+            });
+        }
+
+        if execution_result.stdout.len() > MAX_GIT_OUTPUT_BYTES {
+            return Err(ApplicationError::GitExecutionFailed {
+                exit_code: 0,
+                message: format!(
+                    "Git raw output exceeded maximum allowed size ({} MB)",
+                    MAX_GIT_OUTPUT_BYTES / (1024 * 1024)
+                ),
             });
         }
 

@@ -1,6 +1,6 @@
 {
   "name": "gitverse",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "description": "Local-first, cross-platform Git client with custom commit graph, diff engine, and provider integrations.",
   "license": "MIT",

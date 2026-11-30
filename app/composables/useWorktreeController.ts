@@ -21,9 +21,9 @@ export function useWorktreeController() {
     }
   }
 
-  function notifyError(message: string): void {
+  function notifyError(title: string, errorOrMessage?: unknown): void {
     if (tryUseNuxtApp()) {
-      useNotificationService().notifyError(message)
+      useNotificationService().notifyError(title, errorOrMessage)
     }
   }
 
@@ -73,7 +73,7 @@ export function useWorktreeController() {
       }
     } catch (error) {
       console.error('Failed to fetch worktrees:', error)
-      notifyError(translate('worktree.fetchFailed'))
+      notifyError(translate('worktree.fetchFailed'), (await import('~/utils/tauriClient')).formatApplicationError(error))
       return []
     } finally {
       isLoadingWorktrees.value = false
@@ -117,7 +117,8 @@ export function useWorktreeController() {
       return true
     } catch (error) {
       console.error('Failed to add worktree:', error)
-      notifyError(translate('worktree.addFailed', { error: String(error) }))
+      const formatted = (await import('~/utils/tauriClient')).formatApplicationError(error)
+      notifyError(translate('worktree.addFailed', { error: formatted }))
       return false
     } finally {
       isLoadingWorktrees.value = false
@@ -152,7 +153,8 @@ export function useWorktreeController() {
       return true
     } catch (error) {
       console.error('Failed to remove worktree:', error)
-      notifyError(translate('worktree.removeFailed', { error: String(error) }))
+      const formatted = (await import('~/utils/tauriClient')).formatApplicationError(error)
+      notifyError(translate('worktree.removeFailed', { error: formatted }))
       return false
     } finally {
       isLoadingWorktrees.value = false

@@ -19,7 +19,11 @@ export const customActionSchema = z.object({
     .string()
     .trim()
     .min(1, { message: 'actions.validationCommandEmpty' })
-    .max(2000, { message: 'actions.validationCommandTooLong' }),
+    .max(2000, { message: 'actions.validationCommandTooLong' })
+    .refine(
+      (cmd) => !/[\x00-\x08\x0B-\x1F\x7F]/.test(cmd),
+      { message: 'actions.validationCommandEmpty' },
+    ),
   icon_name: z
     .string()
     .trim()

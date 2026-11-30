@@ -1,3 +1,4 @@
+import { formatApplicationError } from '~/utils/tauriClient'
 import type { CommitComparison, CommitDetails, FileDiff } from '~/types/repository'
 
 export function useCommitInspector() {
@@ -89,7 +90,7 @@ export function useCommitInspector() {
         return mockDetails
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       selectedCommitDetails.value = null
       return null
@@ -163,7 +164,7 @@ export function useCommitInspector() {
         return mockDiff
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       currentDiff.value = null
       return null
@@ -222,7 +223,7 @@ export function useCommitInspector() {
         return mockComparison
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       activeComparison.value = null
       return null
@@ -270,7 +271,7 @@ export function useCommitInspector() {
         return mockDiff
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       currentDiff.value = null
       return null

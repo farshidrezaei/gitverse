@@ -50,11 +50,18 @@ export function useCustomActionController() {
   }
 
   async function saveAction(action: CustomActionDefinition): Promise<boolean> {
+    const parsed = (await import('~/schemas/customActionSchema')).customActionSchema.safeParse(action)
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0]?.message || 'common.error'
+      notifyError(t(firstIssue))
+      return false
+    }
+
     try {
       isLoadingActions.value = true
       if (await isTauriEnvironment()) {
         const { invoke } = await import('@tauri-apps/api/core')
-        await invoke('save_custom_action', { action })
+        await invoke('save_custom_action', { action: parsed.data })
       }
       notifySuccess(t('actions.actionSavedSuccess'))
       await fetchCustomActions()
@@ -90,6 +97,20 @@ export function useCustomActionController() {
   async function executeAction(actionIdentifier: string): Promise<CustomActionExecutionResult | null> {
     if (!currentRepository.value) return null
 
+    const matchedAction = customActions.value.find(
+      (item) => item.action_identifier === actionIdentifier
+    )
+    const { confirmStandard } = useConfirmationDialog()
+    const isConfirmed = await confirmStandard({
+      title: matchedAction?.display_name || actionIdentifier,
+      description: matchedAction?.command_string || actionIdentifier,
+      confirmLabel: t('common.confirm'),
+      variant: 'warning',
+    })
+    if (!isConfirmed) {
+      return null
+    }
+
     try {
       isExecutingAction.value = true
       lastExecutionResult.value = null
@@ -103,7 +124,11 @@ export function useCustomActionController() {
         if (result.is_successful) {
           notifySuccess(t('actions.actionExecutedSuccess'))
         } else {
-          notifyError(t('actions.actionFailed'))
+          const failureReason =
+            result.standard_error?.trim() ||
+            result.standard_output?.trim() ||
+            `Exit code ${result.exit_code}`
+          notifyError(t('actions.actionFailed'), failureReason)
         }
         return result
       }

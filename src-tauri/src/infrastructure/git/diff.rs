@@ -17,7 +17,10 @@ pub fn parse_unified_diff(raw_diff: &str, file_path: &str) -> FileDiff {
         };
     }
 
-    if raw_diff.contains("Binary files ") || raw_diff.contains("GIT binary patch") {
+    if raw_diff
+        .lines()
+        .any(|line| line.starts_with("Binary files ") || line == "GIT binary patch")
+    {
         return FileDiff {
             old_path: None,
             new_path: file_path.to_string(),
@@ -90,7 +93,7 @@ pub fn parse_unified_diff(raw_diff: &str, file_path: &str) -> FileDiff {
         // Within a hunk
         if let Some(ref mut hunk) = current_hunk {
             if let Some(content) = line.strip_prefix('+') {
-                total_additions += 1;
+                total_additions = total_additions.saturating_add(1);
                 hunk.lines.push(DiffLine {
                     line_type: DiffLineType::Addition,
                     old_line_number: None,
@@ -98,9 +101,9 @@ pub fn parse_unified_diff(raw_diff: &str, file_path: &str) -> FileDiff {
                     content: content.to_string(),
                     has_no_newline: false,
                 });
-                current_new_line += 1;
+                current_new_line = current_new_line.saturating_add(1);
             } else if let Some(content) = line.strip_prefix('-') {
-                total_deletions += 1;
+                total_deletions = total_deletions.saturating_add(1);
                 hunk.lines.push(DiffLine {
                     line_type: DiffLineType::Deletion,
                     old_line_number: Some(current_old_line),
@@ -108,7 +111,7 @@ pub fn parse_unified_diff(raw_diff: &str, file_path: &str) -> FileDiff {
                     content: content.to_string(),
                     has_no_newline: false,
                 });
-                current_old_line += 1;
+                current_old_line = current_old_line.saturating_add(1);
             } else if let Some(content) = line.strip_prefix(' ') {
                 hunk.lines.push(DiffLine {
                     line_type: DiffLineType::Context,
@@ -117,8 +120,8 @@ pub fn parse_unified_diff(raw_diff: &str, file_path: &str) -> FileDiff {
                     content: content.to_string(),
                     has_no_newline: false,
                 });
-                current_old_line += 1;
-                current_new_line += 1;
+                current_old_line = current_old_line.saturating_add(1);
+                current_new_line = current_new_line.saturating_add(1);
             } else if line == "\\ No newline at end of file" {
                 if let Some(last_line) = hunk.lines.last_mut() {
                     last_line.has_no_newline = true;

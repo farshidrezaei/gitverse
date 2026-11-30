@@ -112,27 +112,38 @@ impl SQLiteRepositoryStore {
         })?;
 
         let timestamp = Utc::now().timestamp();
-        let existing_id: Option<String> = connection
-            .query_row(
-                "SELECT id FROM recent_repositories WHERE path = ?1",
-                params![path],
-                |row| row.get(0),
-            )
-            .ok();
+        let existing_record: Option<(String, bool)> = match connection.query_row(
+            "SELECT id, is_pinned FROM recent_repositories WHERE path = ?1",
+            params![path],
+            |row| {
+                let id: String = row.get(0)?;
+                let is_pinned_int: i32 = row.get(1)?;
+                Ok((id, is_pinned_int == 1))
+            },
+        ) {
+            Ok(record) => Some(record),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => {
+                return Err(ApplicationError::PersistenceError(format!(
+                    "Failed to query recent repository: {}",
+                    error
+                )));
+            }
+        };
 
-        let id = if let Some(existing) = existing_id {
+        let (id, is_pinned) = if let Some((existing_id, existing_pinned)) = existing_record {
             connection.execute(
                 "UPDATE recent_repositories SET name = ?1, last_opened_timestamp = ?2 WHERE id = ?3",
-                params![name, timestamp, existing],
+                params![name, timestamp, existing_id],
             ).map_err(|error| ApplicationError::PersistenceError(format!("Update failed: {}", error)))?;
-            existing
+            (existing_id, existing_pinned)
         } else {
             let new_id = Uuid::new_v4().to_string();
             connection.execute(
                 "INSERT INTO recent_repositories (id, path, name, last_opened_timestamp, is_pinned) VALUES (?1, ?2, ?3, ?4, 0)",
                 params![new_id, path, name, timestamp],
             ).map_err(|error| ApplicationError::PersistenceError(format!("Insert failed: {}", error)))?;
-            new_id
+            (new_id, false)
         };
 
         Ok(RecentRepositoryRecord {
@@ -140,7 +151,7 @@ impl SQLiteRepositoryStore {
             path: path.to_string(),
             name: name.to_string(),
             last_opened_timestamp: timestamp,
-            is_pinned: false,
+            is_pinned,
             is_missing: false,
         })
     }
@@ -179,8 +190,10 @@ impl SQLiteRepositoryStore {
             })?;
 
         let mut results = Vec::new();
-        for record in rows.flatten() {
-            results.push(record);
+        for row_result in rows {
+            results.push(row_result.map_err(|error| {
+                ApplicationError::PersistenceError(format!("Row deserialization failed: {}", error))
+            })?);
         }
 
         Ok(results)
@@ -278,7 +291,14 @@ impl SQLiteRepositoryStore {
                 let provider_raw: String = row.get(1)?;
                 let provider = match provider_raw.as_str() {
                     "gitlab" => ProviderKind::GitLab,
-                    _ => ProviderKind::GitHub,
+                    "github" => ProviderKind::GitHub,
+                    other => {
+                        return Err(rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Text,
+                            format!("Unknown provider kind '{}'", other).into(),
+                        ));
+                    }
                 };
 
                 Ok(ProviderAccount {
@@ -297,8 +317,13 @@ impl SQLiteRepositoryStore {
             })?;
 
         let mut accounts = Vec::new();
-        for account in rows.flatten() {
-            accounts.push(account);
+        for row_result in rows {
+            accounts.push(row_result.map_err(|error| {
+                ApplicationError::PersistenceError(format!(
+                    "Account row deserialization failed: {}",
+                    error
+                ))
+            })?);
         }
 
         Ok(accounts)
@@ -355,8 +380,13 @@ impl SQLiteRepositoryStore {
             })?;
 
         let mut actions = Vec::new();
-        for action in rows.flatten() {
-            actions.push(action);
+        for row_result in rows {
+            actions.push(row_result.map_err(|error| {
+                ApplicationError::PersistenceError(format!(
+                    "Custom action row deserialization failed: {}",
+                    error
+                ))
+            })?);
         }
 
         Ok(actions)

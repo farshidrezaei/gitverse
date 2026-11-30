@@ -1,3 +1,4 @@
+import { formatApplicationError } from '~/utils/tauriClient'
 import { useRepositoryWorkspace } from '~/composables/useRepositoryWorkspace'
 import { useNotificationService } from '~/composables/useNotificationService'
 
@@ -26,7 +27,7 @@ export function useRemoteController() {
       }
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Fetch failed'
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -49,7 +50,7 @@ export function useRemoteController() {
       }
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Pull failed'
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -77,7 +78,7 @@ export function useRemoteController() {
       }
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Push failed'
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -127,7 +128,7 @@ export function useRemoteController() {
 
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -152,7 +153,7 @@ export function useRemoteController() {
       notifySuccess(t('remote.removeSuccess', { name: trimmedName }))
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -188,7 +189,7 @@ export function useRemoteController() {
       notifySuccess(t('remote.renameSuccess', { name: trimmedNew }))
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {
@@ -224,7 +225,7 @@ export function useRemoteController() {
       notifySuccess(t('remote.editUrlSuccess'))
       return true
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
       return false
     } finally {

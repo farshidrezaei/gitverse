@@ -427,16 +427,20 @@ impl GitRepositoryInspector {
 
         // New content: from file on disk or staging index
         let new_content = if is_staged {
+            let index_target = format!(":{}", file_path);
             self.executor
-                .execute_git_command_raw(Some(directory_path), &[":", file_path])
+                .execute_git_command_raw(Some(directory_path), &["show", &index_target])
                 .await
                 .ok()
                 .map(|bytes| engine.encode(&bytes))
-        } else {
-            let full_path = directory_path.join(file_path);
+        } else if let Ok(full_path) =
+            crate::domain::validation::validate_path_within_repository(directory_path, file_path)
+        {
             std::fs::read(&full_path)
                 .ok()
                 .map(|bytes| engine.encode(&bytes))
+        } else {
+            None
         };
 
         (old_content, new_content)
@@ -450,6 +454,10 @@ impl GitRepositoryInspector {
         limit: usize,
         branch_or_reference: Option<&str>,
     ) -> Result<Vec<crate::domain::GitCommit>, ApplicationError> {
+        if let Some(reference) = branch_or_reference {
+            crate::domain::validation::validate_commit_reference(reference)?;
+        }
+
         let skip_argument = format!("--skip={}", skip);
         let limit_argument = format!("-n{}", limit);
         let format_argument = format!("--format={}", super::history::COMMIT_LOG_FORMAT);
@@ -487,6 +495,7 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         commit_hash: &str,
     ) -> Result<crate::domain::CommitDetails, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
         let format_argument = format!("--format={}", super::history::COMMIT_LOG_FORMAT);
         let log_output = self
             .executor
@@ -625,6 +634,9 @@ impl GitRepositoryInspector {
         reference: Option<&str>,
         limit: usize,
     ) -> Result<Vec<crate::domain::ReflogRecord>, ApplicationError> {
+        if let Some(ref_target) = reference {
+            crate::domain::validation::validate_commit_reference(ref_target)?;
+        }
         let target_reference = reference.unwrap_or("HEAD");
         let limit_argument = format!("-n{}", limit.clamp(1, 500));
         let format_argument = "--format=%gd%x1f%h%x1f%H%x1f%gs%x1f%ct%x1f%an%x1e";
@@ -653,6 +665,7 @@ impl GitRepositoryInspector {
         commit_hash: &str,
         file_path: Option<&str>,
     ) -> Result<crate::domain::FileDiff, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
         let mut arguments = vec!["show", "-m", "--first-parent", "--format="];
         arguments.push(commit_hash);
 
@@ -674,14 +687,21 @@ impl GitRepositoryInspector {
             && (parsed_diff.is_binary || is_media_file(target_file))
         {
             let engine = base64::engine::general_purpose::STANDARD;
-            let old_target = format!("{}:{}", commit_hash, target_file);
+            let new_target = format!("{}:{}", commit_hash, target_file);
+            let old_target = format!("{}^:{}", commit_hash, target_file);
+            let new_content = self
+                .executor
+                .execute_git_command_raw(Some(directory_path), &["show", &new_target])
+                .await
+                .ok()
+                .map(|bytes| engine.encode(&bytes));
             let old_content = self
                 .executor
                 .execute_git_command_raw(Some(directory_path), &["show", &old_target])
                 .await
                 .ok()
                 .map(|bytes| engine.encode(&bytes));
-            parsed_diff.new_content_base64 = old_content.clone(); // In a commit diff, new is the commit version
+            parsed_diff.new_content_base64 = new_content;
             parsed_diff.old_content_base64 = old_content;
         }
 
@@ -695,6 +715,8 @@ impl GitRepositoryInspector {
         base_hash: &str,
         target_hash: &str,
     ) -> Result<crate::domain::CommitComparison, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(base_hash)?;
+        crate::domain::validation::validate_commit_reference(target_hash)?;
         let base_subject = self
             .executor
             .execute_git_command(
@@ -757,6 +779,8 @@ impl GitRepositoryInspector {
         target_hash: &str,
         file_path: Option<&str>,
     ) -> Result<crate::domain::FileDiff, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(base_hash)?;
+        crate::domain::validation::validate_commit_reference(target_hash)?;
         let mut arguments = vec!["diff", "-M", base_hash, target_hash];
 
         if let Some(target_file) = file_path {
@@ -859,6 +883,11 @@ impl GitRepositoryInspector {
         create_if_missing: bool,
         start_point: Option<&str>,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(branch_name)?;
+        if let Some(sp) = start_point {
+            crate::domain::validation::validate_commit_reference(sp)?;
+        }
+
         let mut arguments = vec!["checkout"];
         if create_if_missing {
             arguments.push("-b");
@@ -881,8 +910,11 @@ impl GitRepositoryInspector {
         start_point: Option<&str>,
     ) -> Result<String, ApplicationError> {
         validate_branch_name(branch_name)?;
+        if let Some(sp) = start_point {
+            crate::domain::validation::validate_commit_reference(sp)?;
+        }
 
-        let mut arguments = vec!["branch", branch_name];
+        let mut arguments = vec!["branch", "--", branch_name];
         if let Some(sp) = start_point {
             arguments.push(sp);
         }
@@ -899,9 +931,10 @@ impl GitRepositoryInspector {
         branch_name: &str,
         force: bool,
     ) -> Result<String, ApplicationError> {
+        validate_branch_name(branch_name)?;
         let flag = if force { "-D" } else { "-d" };
         self.executor
-            .execute_git_command(Some(directory_path), &["branch", flag, branch_name])
+            .execute_git_command(Some(directory_path), &["branch", flag, "--", branch_name])
             .await
     }
 
@@ -912,10 +945,14 @@ impl GitRepositoryInspector {
         old_name: &str,
         new_name: &str,
     ) -> Result<String, ApplicationError> {
+        validate_branch_name(old_name)?;
         validate_branch_name(new_name)?;
 
         self.executor
-            .execute_git_command(Some(directory_path), &["branch", "-m", old_name, new_name])
+            .execute_git_command(
+                Some(directory_path),
+                &["branch", "-m", "--", old_name, new_name],
+            )
             .await
     }
 
@@ -927,6 +964,8 @@ impl GitRepositoryInspector {
     ) -> Result<String, ApplicationError> {
         let mut arguments = vec!["fetch", "--prune"];
         if let Some(name) = remote_name {
+            validate_remote_name(name)?;
+            arguments.push("--");
             arguments.push(name);
         }
         self.executor
@@ -943,6 +982,11 @@ impl GitRepositoryInspector {
     ) -> Result<String, ApplicationError> {
         let mut arguments = vec!["pull"];
         if let Some(remote) = remote_name {
+            validate_remote_name(remote)?;
+            if let Some(branch) = branch_name {
+                validate_branch_name(branch)?;
+            }
+            arguments.push("--");
             arguments.push(remote);
             if let Some(branch) = branch_name {
                 arguments.push(branch);
@@ -966,6 +1010,11 @@ impl GitRepositoryInspector {
             arguments.push("-u");
         }
         if let Some(remote) = remote_name {
+            validate_remote_name(remote)?;
+            if let Some(branch) = branch_name {
+                validate_branch_name(branch)?;
+            }
+            arguments.push("--");
             arguments.push(remote);
             if let Some(branch) = branch_name {
                 arguments.push(branch);
@@ -1226,6 +1275,7 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         commit_hash: &str,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
         self.executor
             .execute_git_command(Some(directory_path), &["cherry-pick", commit_hash])
             .await
@@ -1237,6 +1287,7 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         commit_hash: &str,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
         self.executor
             .execute_git_command(Some(directory_path), &["revert", "--no-edit", commit_hash])
             .await
@@ -1249,13 +1300,23 @@ impl GitRepositoryInspector {
         commit_hash: &str,
         reset_mode: &str,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
         let mode_flag = match reset_mode {
             "soft" => "--soft",
             "hard" => "--hard",
-            _ => "--mixed",
+            "mixed" => "--mixed",
+            _ => {
+                return Err(ApplicationError::InvalidInput(format!(
+                    "Invalid reset mode: {}",
+                    reset_mode
+                )));
+            }
         };
         self.executor
-            .execute_git_command(Some(directory_path), &["reset", mode_flag, commit_hash])
+            .execute_git_command(
+                Some(directory_path),
+                &["reset", mode_flag, commit_hash, "--"],
+            )
             .await
     }
 
@@ -1306,6 +1367,8 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         file_path: &str,
     ) -> Result<ConflictFileDetails, ApplicationError> {
+        let full_path =
+            crate::domain::validation::validate_path_within_repository(directory_path, file_path)?;
         let base_output = self
             .executor
             .execute_git_command(
@@ -1333,7 +1396,6 @@ impl GitRepositoryInspector {
             .await
             .ok();
 
-        let full_path = directory_path.join(file_path);
         let working_file_content = tokio::fs::read_to_string(&full_path)
             .await
             .unwrap_or_default();
@@ -1399,10 +1461,16 @@ impl GitRepositoryInspector {
         file_path: &str,
         resolved_content: &str,
     ) -> Result<(), ApplicationError> {
-        let full_path = directory_path.join(file_path);
+        let full_path =
+            crate::domain::validation::validate_path_within_repository(directory_path, file_path)?;
         tokio::fs::write(&full_path, resolved_content)
             .await
-            .map_err(|error| ApplicationError::FilesystemError(error.to_string()))?;
+            .map_err(|error| {
+                ApplicationError::FilesystemError(format!(
+                    "Failed to write resolved conflict file '{}': {}",
+                    file_path, error
+                ))
+            })?;
 
         self.executor
             .execute_git_command(Some(directory_path), &["add", "--", file_path])
@@ -1418,6 +1486,7 @@ impl GitRepositoryInspector {
         branch_name: &str,
         no_fast_forward: bool,
     ) -> Result<MergeBranchOutcome, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(branch_name)?;
         let mut arguments = vec!["merge"];
         if no_fast_forward {
             arguments.push("--no-ff");
@@ -1471,6 +1540,7 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         upstream_branch: &str,
     ) -> Result<RebaseBranchOutcome, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(upstream_branch)?;
         let (exit_code, stdout, stderr) = self
             .executor
             .execute_git_command_with_status(Some(directory_path), &["rebase", upstream_branch])
@@ -1627,28 +1697,76 @@ impl GitRepositoryInspector {
         &self,
         directory_path: &Path,
     ) -> Result<DirectoryListing, ApplicationError> {
-        let initial_canonical = match std::fs::canonicalize(directory_path) {
-            Ok(p) => p,
-            Err(_) => directory_path.to_path_buf(),
-        };
+        let target_path = directory_path.to_path_buf();
+        let (canonical_path, raw_folders, files) = tokio::task::spawn_blocking(move || {
+            let initial_canonical = match std::fs::canonicalize(&target_path) {
+                Ok(p) => p,
+                Err(_) => target_path,
+            };
 
-        let (canonical_path, read_dir_result) = match std::fs::read_dir(&initial_canonical) {
-            Ok(entries) => (initial_canonical, entries),
-            Err(_) => {
-                let home_path = std::env::var("HOME")
-                    .or_else(|_| std::env::var("USERPROFILE"))
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|_| PathBuf::from("."));
-                let entries = std::fs::read_dir(&home_path).map_err(|error| {
-                    ApplicationError::FilesystemError(format!(
-                        "Failed to read directory {}: {}",
-                        home_path.display(),
-                        error
-                    ))
-                })?;
-                (home_path, entries)
+            let (canonical_path, read_dir_result) = match std::fs::read_dir(&initial_canonical) {
+                Ok(entries) => (initial_canonical, entries),
+                Err(_) => {
+                    let home_path = std::env::var("HOME")
+                        .or_else(|_| std::env::var("USERPROFILE"))
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|_| PathBuf::from("."));
+                    let entries = std::fs::read_dir(&home_path).map_err(|error| {
+                        ApplicationError::FilesystemError(format!(
+                            "Failed to read directory {}: {}",
+                            home_path.display(),
+                            error
+                        ))
+                    })?;
+                    (home_path, entries)
+                }
+            };
+
+            let mut raw_folders = Vec::new();
+            let mut files = Vec::new();
+
+            for entry_result in read_dir_result {
+                let entry = match entry_result {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+
+                let file_type = match entry.file_type() {
+                    Ok(ft) => ft,
+                    Err(_) => continue,
+                };
+
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                if file_name.starts_with('.') {
+                    continue;
+                }
+
+                if file_type.is_dir() {
+                    let subfolder_path = entry.path();
+                    let has_git_folder = subfolder_path.join(".git").exists();
+                    raw_folders.push((file_name, subfolder_path, has_git_folder));
+                } else if file_type.is_file() {
+                    let file_path = entry.path();
+                    let extension = file_path
+                        .extension()
+                        .map(|ext| ext.to_string_lossy().to_string());
+                    let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+
+                    files.push(FileEntry {
+                        name: file_name,
+                        path: file_path.to_string_lossy().to_string(),
+                        extension,
+                        size_bytes,
+                    });
+                }
             }
-        };
+
+            Ok::<_, ApplicationError>((canonical_path, raw_folders, files))
+        })
+        .await
+        .map_err(|error| {
+            ApplicationError::Unexpected(format!("Directory listing task failed: {}", error))
+        })??;
 
         let current_path_str = canonical_path.to_string_lossy().to_string();
         let parent_path = canonical_path
@@ -1659,58 +1777,23 @@ impl GitRepositoryInspector {
             .await
             .unwrap_or(false);
 
-        let mut folders = Vec::new();
-        let mut files = Vec::new();
-
-        for entry_result in read_dir_result {
-            let entry = match entry_result {
-                Ok(e) => e,
-                Err(_) => continue,
+        let mut folders = Vec::with_capacity(raw_folders.len());
+        for (file_name, subfolder_path, has_git_folder) in raw_folders {
+            let is_git_repo = if has_git_folder {
+                true
+            } else {
+                self.verify_repository_path(&subfolder_path)
+                    .await
+                    .unwrap_or(false)
             };
 
-            let file_type = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(_) => continue,
-            };
-
-            let file_name = entry.file_name().to_string_lossy().to_string();
-
-            // Skip hidden entries unless specific
-            if file_name.starts_with('.') {
-                continue;
-            }
-
-            if file_type.is_dir() {
-                let subfolder_path = entry.path();
-                let has_git_folder = subfolder_path.join(".git").exists();
-                let is_git_repo = if has_git_folder {
-                    true
-                } else {
-                    self.verify_repository_path(&subfolder_path)
-                        .await
-                        .unwrap_or(false)
-                };
-
-                folders.push(FolderEntry {
-                    name: file_name,
-                    path: subfolder_path.to_string_lossy().to_string(),
-                    is_git_repository: is_git_repo,
-                });
-            } else if file_type.is_file() {
-                let file_path = entry.path();
-                let extension = file_path
-                    .extension()
-                    .map(|ext| ext.to_string_lossy().to_string());
-                let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-
-                files.push(FileEntry {
-                    name: file_name,
-                    path: file_path.to_string_lossy().to_string(),
-                    extension,
-                    size_bytes,
-                });
-            }
+            folders.push(FolderEntry {
+                name: file_name,
+                path: subfolder_path.to_string_lossy().to_string(),
+                is_git_repository: is_git_repo,
+            });
         }
+        let mut files = files;
 
         // Sort folders and files alphabetically (case-insensitive)
         folders.sort_by_key(|a| a.name.to_lowercase());
@@ -1746,14 +1829,19 @@ impl GitRepositoryInspector {
         is_new_branch: bool,
     ) -> Result<String, ApplicationError> {
         validate_worktree_path(worktree_path)?;
-        if is_new_branch && let Some(branch) = branch_name {
-            validate_branch_name(branch)?;
+        if let Some(branch) = branch_name {
+            if is_new_branch {
+                validate_branch_name(branch)?;
+            } else {
+                crate::domain::validation::validate_commit_reference(branch)?;
+            }
         }
         let mut arguments = vec!["worktree", "add"];
         if is_new_branch && let Some(branch) = branch_name {
             arguments.push("-b");
             arguments.push(branch);
         }
+        arguments.push("--");
         arguments.push(worktree_path);
         if !is_new_branch && let Some(branch) = branch_name {
             arguments.push(branch);
@@ -1771,10 +1859,12 @@ impl GitRepositoryInspector {
         worktree_path: &str,
         force: bool,
     ) -> Result<String, ApplicationError> {
+        validate_worktree_path(worktree_path)?;
         let mut arguments = vec!["worktree", "remove"];
         if force {
             arguments.push("--force");
         }
+        arguments.push("--");
         arguments.push(worktree_path);
 
         self.executor
@@ -1788,6 +1878,7 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         base_commit_hash: &str,
     ) -> Result<Vec<RebasePlanItem>, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(base_commit_hash)?;
         let range = format!("{}..HEAD", base_commit_hash);
         let output = self
             .executor
@@ -1825,33 +1916,53 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         request: &InteractiveRebaseRequest,
     ) -> Result<RebaseBranchOutcome, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(&request.base_commit_hash)?;
+
         let mut todo_content = String::new();
         for item in &request.plan_items {
+            crate::domain::validation::validate_commit_reference(&item.commit_hash)?;
             let valid_action = match item.action.as_str() {
                 "reword" | "edit" | "squash" | "fixup" | "drop" => item.action.as_str(),
                 _ => "pick",
             };
+            let sanitized_subject: String = item
+                .original_subject
+                .chars()
+                .filter(|c| *c != '\r' && *c != '\n' && *c != '\0')
+                .collect();
             todo_content.push_str(&format!(
                 "{} {} {}\n",
-                valid_action, item.commit_hash, item.original_subject
+                valid_action,
+                item.commit_hash.trim(),
+                sanitized_subject
             ));
         }
 
         let temp_dir = std::env::temp_dir();
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let temp_todo_path = temp_dir.join(format!("gitverse-rebase-todo-{}.txt", timestamp));
+        let temp_todo_path =
+            temp_dir.join(format!("gitverse-rebase-todo-{}.txt", uuid::Uuid::new_v4()));
 
-        tokio::fs::write(&temp_todo_path, &todo_content)
-            .await
-            .map_err(|error| {
+        {
+            use tokio::io::AsyncWriteExt;
+            let mut options = tokio::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut file = options.open(&temp_todo_path).await.map_err(|error| {
                 ApplicationError::FilesystemError(format!(
-                    "Failed to write rebase plan file: {}",
+                    "Failed to create rebase plan file: {}",
                     error
                 ))
             })?;
+            file.write_all(todo_content.as_bytes())
+                .await
+                .map_err(|error| {
+                    ApplicationError::FilesystemError(format!(
+                        "Failed to write rebase plan file: {}",
+                        error
+                    ))
+                })?;
+        }
 
         let current_exe = std::env::current_exe().map_err(|error| {
             ApplicationError::Unexpected(format!(
@@ -1861,9 +1972,9 @@ impl GitRepositoryInspector {
         })?;
 
         let editor_argument = format!(
-            "sequence.editor=\"{}\" --sequence-editor \"{}\"",
-            current_exe.to_string_lossy(),
-            temp_todo_path.to_string_lossy()
+            "sequence.editor={} --sequence-editor {}",
+            quote_shell_path(&current_exe.to_string_lossy()),
+            quote_shell_path(&temp_todo_path.to_string_lossy())
         );
 
         let (exit_code, stdout, stderr) = self
@@ -1985,7 +2096,9 @@ impl GitRepositoryInspector {
                 temp_summary = summary.trim().to_string();
             } else {
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                if (parts.len() == 3 || parts.len() == 4) && parts[0].len() == 40 {
+                if (parts.len() == 3 || parts.len() == 4)
+                    && (parts[0].len() == 40 || parts[0].len() == 64)
+                {
                     current_hash = parts[0].to_string();
                     current_orig_line = parts[1].parse::<u32>().unwrap_or(0);
                     current_final_line = parts[2].parse::<u32>().unwrap_or(0);
@@ -2279,6 +2392,7 @@ impl GitRepositoryInspector {
                         "Commit hash is required when exporting commit patch".to_string(),
                     )
                 })?;
+                crate::domain::validation::validate_commit_reference(hash)?;
                 self.executor
                     .execute_git_command(
                         Some(directory_path),
@@ -2464,6 +2578,8 @@ impl GitRepositoryInspector {
             arguments.push("--recursive");
         }
         if let Some(path) = submodule_path {
+            crate::domain::validation::validate_file_path(path)?;
+            arguments.push("--");
             arguments.push(path);
         }
 
@@ -2493,6 +2609,8 @@ impl GitRepositoryInspector {
             arguments.push("--recursive");
         }
         if let Some(path) = submodule_path {
+            crate::domain::validation::validate_file_path(path)?;
+            arguments.push("--");
             arguments.push(path);
         }
 
@@ -2610,6 +2728,8 @@ impl GitRepositoryInspector {
         commit_hash: &str,
         file_path: &str,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_commit_reference(commit_hash)?;
+        crate::domain::validation::validate_file_path(file_path)?;
         let is_valid = self.verify_repository_path(directory_path).await?;
         if !is_valid {
             return Err(ApplicationError::InvalidRepository(
@@ -2677,6 +2797,7 @@ impl GitRepositoryInspector {
             arguments.push("--untracked");
         }
 
+        arguments.push("-e");
         arguments.push(query.trim());
 
         if let Some(target_reference) = reference
@@ -2685,10 +2806,10 @@ impl GitRepositoryInspector {
             arguments.push(target_reference.trim());
         }
 
+        arguments.push("--");
         if let Some(pattern) = path_pattern
             && !pattern.trim().is_empty()
         {
-            arguments.push("--");
             arguments.push(pattern.trim());
         }
 
@@ -2725,6 +2846,7 @@ impl GitRepositoryInspector {
         let mut completed_commits = Vec::new();
 
         for hash in commit_hashes {
+            crate::domain::validation::validate_commit_reference(hash)?;
             let mut arguments = vec!["cherry-pick"];
             if !should_commit {
                 arguments.push("--no-commit");
@@ -2778,6 +2900,7 @@ impl GitRepositoryInspector {
         let mut completed_commits = Vec::new();
 
         for hash in commit_hashes {
+            crate::domain::validation::validate_commit_reference(hash)?;
             let mut arguments = vec!["revert"];
             if !should_commit {
                 arguments.push("--no-commit");
@@ -2830,7 +2953,7 @@ impl GitRepositoryInspector {
     ) -> Result<Vec<String>, ApplicationError> {
         let status_output = self
             .executor
-            .execute_git_command(Some(directory_path), &["status", "--porcelain=v2"])
+            .execute_git_command(Some(directory_path), &["status", "--porcelain=v2", "-z"])
             .await?;
         let parsed_status = super::status::parse_porcelain_v2_status(&status_output);
         let conflicted = parsed_status
@@ -2848,11 +2971,18 @@ impl GitRepositoryInspector {
         output_bundle_path: &Path,
         revision_range: Option<&str>,
     ) -> Result<String, ApplicationError> {
-        let bundle_str = output_bundle_path.to_str().unwrap_or_default();
+        let bundle_str = output_bundle_path.to_str().ok_or_else(|| {
+            ApplicationError::InvalidInput("Bundle path is not valid UTF-8".into())
+        })?;
         validate_archive_path(bundle_str)?;
 
         let mut arguments = vec!["bundle", "create", bundle_str];
-        let range = revision_range.unwrap_or("--all");
+        let range = if let Some(raw_range) = revision_range {
+            crate::domain::validation::validate_commit_reference(raw_range)?;
+            raw_range
+        } else {
+            "--all"
+        };
         arguments.push(range);
 
         self.executor
@@ -2866,7 +2996,9 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         bundle_path: &Path,
     ) -> Result<crate::domain::GitBundleVerificationResult, ApplicationError> {
-        let bundle_str = bundle_path.to_str().unwrap_or_default();
+        let bundle_str = bundle_path.to_str().ok_or_else(|| {
+            ApplicationError::InvalidInput("Bundle path is not valid UTF-8".into())
+        })?;
         validate_archive_path(bundle_str)?;
 
         let outcome = self
@@ -2908,7 +3040,9 @@ impl GitRepositoryInspector {
         output_archive_path: &Path,
         reference: &str,
     ) -> Result<String, ApplicationError> {
-        let archive_str = output_archive_path.to_str().unwrap_or_default();
+        let archive_str = output_archive_path.to_str().ok_or_else(|| {
+            ApplicationError::InvalidInput("Archive path is not valid UTF-8".into())
+        })?;
         validate_archive_path(archive_str)?;
         validate_commit_reference(reference)?;
 
@@ -2982,7 +3116,7 @@ impl GitRepositoryInspector {
     ) -> Result<String, ApplicationError> {
         validate_lfs_pattern(pattern)?;
         self.executor
-            .execute_git_command(Some(directory_path), &["lfs", "track", pattern])
+            .execute_git_command(Some(directory_path), &["lfs", "track", "--", pattern])
             .await
     }
 
@@ -2994,7 +3128,7 @@ impl GitRepositoryInspector {
     ) -> Result<String, ApplicationError> {
         validate_lfs_pattern(pattern)?;
         self.executor
-            .execute_git_command(Some(directory_path), &["lfs", "untrack", pattern])
+            .execute_git_command(Some(directory_path), &["lfs", "untrack", "--", pattern])
             .await
     }
 
@@ -3004,8 +3138,9 @@ impl GitRepositoryInspector {
         directory_path: &Path,
         file_path: &str,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_file_path(file_path)?;
         self.executor
-            .execute_git_command(Some(directory_path), &["lfs", "lock", file_path])
+            .execute_git_command(Some(directory_path), &["lfs", "lock", "--", file_path])
             .await
     }
 
@@ -3016,13 +3151,27 @@ impl GitRepositoryInspector {
         file_path: &str,
         force: bool,
     ) -> Result<String, ApplicationError> {
+        crate::domain::validation::validate_file_path(file_path)?;
         let mut arguments = vec!["lfs", "unlock"];
         if force {
             arguments.push("--force");
         }
+        arguments.push("--");
         arguments.push(file_path);
         self.executor
             .execute_git_command(Some(directory_path), &arguments)
             .await
+    }
+}
+
+/// Quotes a filesystem path for `sh -c` / Windows `sequence.editor` invocation.
+fn quote_shell_path(raw_path: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", raw_path.replace('"', "\\\""))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("'{}'", raw_path.replace('\'', "'\\''"))
     }
 }

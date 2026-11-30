@@ -48,7 +48,7 @@ async function handleSubmitReview(): Promise<void> {
       errorMessage.value = 'Failed to submit review. Please try again.'
     }
   } catch (error) {
-    errorMessage.value = String(error)
+    errorMessage.value = (await import('~/utils/tauriClient')).formatApplicationError(error)
   } finally {
     isSubmitting.value = false
   }

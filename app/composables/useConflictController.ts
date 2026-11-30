@@ -49,7 +49,7 @@ export function useConflictController() {
       return null
     } catch (error) {
       console.error('Failed to load conflict file details:', error)
-      notifyError(t('conflict.loadFailed'))
+      notifyError(t('conflict.loadFailed'), formatApplicationError(error))
       return null
     } finally {
       isLoadingConflict.value = false
@@ -80,7 +80,7 @@ export function useConflictController() {
       return true
     } catch (error) {
       console.error('Failed to resolve conflict:', error)
-      notifyError(t('conflict.resolveFailed'))
+      notifyError(t('conflict.resolveFailed'), formatApplicationError(error))
       return false
     } finally {
       isResolvingConflict.value = false
@@ -111,7 +111,7 @@ export function useConflictController() {
       return true
     } catch (error) {
       console.error('Failed to write resolved content:', error)
-      notifyError(t('conflict.resolveFailed'))
+      notifyError(t('conflict.resolveFailed'), formatApplicationError(error))
       return false
     } finally {
       isResolvingConflict.value = false

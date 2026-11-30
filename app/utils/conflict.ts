@@ -133,7 +133,7 @@ export function hasConflictMarkers(content: string): boolean {
   if (!content) {
     return false
   }
-  return /^<{7}\s/m.test(content) && /^={7}$/m.test(content) && /^>{7}\s/m.test(content)
+  return /^<{7}/m.test(content) && /^={7}/m.test(content) && /^>{7}/m.test(content)
 }
 
 /**

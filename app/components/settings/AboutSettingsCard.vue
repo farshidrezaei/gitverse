@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ApplicationDiagnostics } from '~/types/repository'
+import { formatApplicationError } from '~/utils/tauriClient'
 import ApplicationUpdatesCard from './ApplicationUpdatesCard.vue'
 
 const { t } = useI18n()
@@ -32,6 +33,7 @@ async function loadDiagnostics(): Promise<void> {
     }
   } catch (error) {
     console.error('Failed to load diagnostics:', error)
+    notifyError(t('errors.diagnosticsLoadFailed'), formatApplicationError(error))
   } finally {
     isLoadingDiagnostics.value = false
   }
@@ -60,7 +62,7 @@ async function copyDiagnostics(): Promise<void> {
       isCopied.value = false
     }, 2000)
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('errors.copyFailed'), formatApplicationError(error))
   }
 }
 
@@ -100,7 +102,7 @@ async function exportDiagnosticsBundle(): Promise<void> {
 
     notifySuccess(t('settings.about.diagnosticsExported'))
   } catch (error) {
-    notifyError(String(error))
+    notifyError(t('errors.diagnosticsLoadFailed'), formatApplicationError(error))
   } finally {
     isExporting.value = false
   }

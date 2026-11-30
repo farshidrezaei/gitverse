@@ -43,6 +43,7 @@ pub async fn disconnect_provider_account(
     state: State<'_, ApplicationState>,
     account_identifier: String,
 ) -> Result<bool, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
     state.disconnect_provider_account(&account_identifier).await
 }
 
@@ -54,6 +55,7 @@ pub async fn get_provider_repositories(
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<Vec<RemoteProjectRepository>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
     state
         .get_provider_repositories(&account_identifier, page, per_page)
         .await
@@ -69,6 +71,8 @@ pub async fn get_provider_pull_requests(
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<Vec<RemotePullRequest>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .get_provider_pull_requests(
             &account_identifier,
@@ -88,6 +92,9 @@ pub async fn get_commit_pipeline_summary(
     repository_full_name: String,
     reference_or_sha: String,
 ) -> Result<Option<crate::domain::PipelineSummary>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
+    crate::domain::validation::validate_commit_reference(&reference_or_sha)?;
     state
         .get_commit_pipeline_summary(
             &account_identifier,
@@ -105,6 +112,9 @@ pub async fn list_check_runs(
     repository_full_name: String,
     reference_or_pipeline_id: String,
 ) -> Result<Vec<crate::domain::CiCheckRun>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
+    crate::domain::validation::validate_commit_reference(&reference_or_pipeline_id)?;
     state
         .list_check_runs(
             &account_identifier,
@@ -122,6 +132,8 @@ pub async fn get_pull_request_comments(
     repository_full_name: String,
     pull_request_number: u64,
 ) -> Result<Vec<RemoteReviewComment>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .get_pull_request_comments(
             &account_identifier,
@@ -140,6 +152,8 @@ pub async fn create_pull_request_comment(
     pull_request_number: u64,
     body: String,
 ) -> Result<RemoteReviewComment, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .create_pull_request_comment(
             &account_identifier,
@@ -158,6 +172,8 @@ pub async fn get_pull_request_files(
     repository_full_name: String,
     pull_request_number: u64,
 ) -> Result<Vec<PullRequestChangedFile>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .get_pull_request_files(
             &account_identifier,
@@ -177,6 +193,8 @@ pub async fn submit_pull_request_review(
     action: String,
     body: Option<String>,
 ) -> Result<bool, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .submit_pull_request_review(
             &account_identifier,
@@ -200,6 +218,8 @@ pub async fn merge_provider_pull_request(
     commit_message: Option<String>,
     delete_source_branch: Option<bool>,
 ) -> Result<PullRequestMergeResult, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .merge_provider_pull_request(
             &account_identifier,
@@ -222,6 +242,8 @@ pub async fn update_pull_request_state(
     pull_request_number: u64,
     new_state: String,
 ) -> Result<bool, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .update_pull_request_state(
             &account_identifier,
@@ -242,6 +264,8 @@ pub async fn list_workflow_runs(
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<Vec<WorkflowRun>, ApplicationError> {
+    crate::domain::validation::validate_provider_account_identifier(&account_identifier)?;
+    crate::domain::validation::validate_provider_repository_full_name(&repository_full_name)?;
     state
         .list_workflow_runs(
             &account_identifier,

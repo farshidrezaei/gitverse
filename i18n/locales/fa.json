@@ -1199,5 +1199,13 @@
       "empty_staged_description": "در حال حاضر هیچ فایلی استیج نشده است. مایلید تمام تغییرات استیج شده و کامیت ثبت شود؟",
       "stage_all_and_commit": "استیج همه و ثبت کامیت"
     }
+  },
+  "errors": {
+    "operationFailedTitle": "عملیات ناموفق بود",
+    "uiRenderFailed": "خطا در نمایش رابط کاربری",
+    "asyncOperationFailed": "خطا در اجرای عملیات پس‌زمینه",
+    "diagnosticsLoadFailed": "خطا در بارگذاری گزارش‌های تشخیصی",
+    "preflightResolutionFailed": "خطا در اجرای راه‌حل پیشنهادی",
+    "copyFailed": "خطا در کپی کردن در کلیپ‌بورد"
   }
 }

@@ -14,7 +14,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { mergePullRequest } = useProviderController()
+const { mergePullRequest, errorMessage: providerControllerError } = useProviderController()
 
 const selectedMethod = ref<PullRequestMergeMethod>('merge')
 const commitTitle = ref<string>('')
@@ -61,10 +61,13 @@ async function handleConfirmMerge(): Promise<void> {
       emit('merged')
       closeModal()
     } else {
-      errorMessage.value = result?.message || 'Failed to merge pull request. Check permissions.'
+      errorMessage.value =
+        result?.message ||
+        providerControllerError.value ||
+        'Failed to merge pull request. Check permissions.'
     }
   } catch (error) {
-    errorMessage.value = String(error)
+    errorMessage.value = (await import('~/utils/tauriClient')).formatApplicationError(error)
   } finally {
     isSubmitting.value = false
   }

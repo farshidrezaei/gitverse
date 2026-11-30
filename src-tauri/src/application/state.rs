@@ -57,8 +57,15 @@ impl ApplicationState {
         &self,
         custom_path: Option<&str>,
     ) -> Result<GitBinaryInformation, ApplicationError> {
-        let binary_info = GitProcessExecutor::discover_system_git(custom_path).await?;
-        if custom_path.is_some() && binary_info.is_valid {
+        let validated_path = if let Some(raw_path) = custom_path {
+            let canonical = crate::domain::validation::validate_git_executable_path(raw_path)?;
+            Some(canonical.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        let binary_info =
+            GitProcessExecutor::discover_system_git(validated_path.as_deref()).await?;
+        if validated_path.is_some() && binary_info.is_valid {
             self.set_git_executable_path(PathBuf::from(&binary_info.executable_path));
         }
         Ok(binary_info)
@@ -783,7 +790,23 @@ impl ApplicationState {
         directory_path: Option<&str>,
     ) -> Result<PathBuf, ApplicationError> {
         if let Some(p) = directory_path {
-            Ok(PathBuf::from(p))
+            if p.trim().is_empty() || p.contains('\0') {
+                return Err(ApplicationError::InvalidInput(
+                    "Directory path cannot be empty or contain null bytes".into(),
+                ));
+            }
+            let canonical = std::fs::canonicalize(p).map_err(|error| {
+                ApplicationError::InvalidRepository(format!(
+                    "Invalid repository directory '{}': {}",
+                    p, error
+                ))
+            })?;
+            if !canonical.is_dir() {
+                return Err(ApplicationError::InvalidRepository(
+                    "Repository path is not a directory".into(),
+                ));
+            }
+            Ok(canonical)
         } else {
             let active = self.current_repository.read().await;
             if let Some(ref current) = *active {
@@ -794,6 +817,26 @@ impl ApplicationState {
                 ))
             }
         }
+    }
+
+    /// Reads a text file strictly inside the currently open repository.
+    pub async fn read_repository_file_text(
+        &self,
+        file_path: &str,
+    ) -> Result<String, ApplicationError> {
+        let repository_root = self.resolve_path(None).await?;
+        let target_path = crate::domain::validation::validate_path_within_repository(
+            &repository_root,
+            file_path,
+        )?;
+        tokio::fs::read_to_string(&target_path)
+            .await
+            .map_err(|error| {
+                ApplicationError::FilesystemError(format!(
+                    "Failed to read file {}: {}",
+                    file_path, error
+                ))
+            })
     }
 
     /// Retrieves recent repositories list.
@@ -1178,8 +1221,11 @@ impl ApplicationState {
         self.credential_store
             .store_token(&account.id, personal_access_token)?;
 
-        // Persist account profile
-        self.store.save_provider_account(&account)?;
+        // Persist account profile; roll back credential store if DB write fails
+        if let Err(error) = self.store.save_provider_account(&account) {
+            let _ = self.credential_store.delete_token(&account.id);
+            return Err(error);
+        }
 
         Ok(account)
     }
@@ -1200,8 +1246,11 @@ impl ApplicationState {
         self.credential_store
             .store_token(&account.id, personal_access_token)?;
 
-        // Persist account profile
-        self.store.save_provider_account(&account)?;
+        // Persist account profile; roll back credential store if DB write fails
+        if let Err(error) = self.store.save_provider_account(&account) {
+            let _ = self.credential_store.delete_token(&account.id);
+            return Err(error);
+        }
 
         Ok(account)
     }
@@ -1216,8 +1265,9 @@ impl ApplicationState {
         &self,
         account_identifier: &str,
     ) -> Result<bool, ApplicationError> {
+        let removed = self.store.delete_provider_account(account_identifier)?;
         self.credential_store.delete_token(account_identifier)?;
-        self.store.delete_provider_account(account_identifier)
+        Ok(removed)
     }
 
     /// Retrieves remote repositories/projects for a connected account.
@@ -1393,6 +1443,9 @@ impl ApplicationState {
                     && let Some(last_segment) = web_url.split('/').next_back()
                 {
                     pipeline_id = last_segment.parse::<u64>().unwrap_or(0);
+                }
+                if pipeline_id == 0 {
+                    return Ok(Vec::new());
                 }
                 client
                     .list_pipeline_jobs(&token, repository_full_name, pipeline_id)
@@ -1876,16 +1929,15 @@ impl ApplicationState {
             .find(|item| item.action_identifier == action_identifier)
             .ok_or_else(|| ApplicationError::InvalidInput("Custom action not found".into()))?;
 
-        // Parse command line into executable and arguments
-        let parts: Vec<&str> = action.command_string.split_whitespace().collect();
-        if parts.is_empty() {
+        crate::domain::validation::validate_custom_action_definition(&action)?;
+
+        // Tokenize command line safely without invoking a shell
+        let parts = tokenize_command_line(&action.command_string)?;
+        let Some((executable, arguments)) = parts.split_first() else {
             return Err(ApplicationError::InvalidInput(
                 "Command string is empty".into(),
             ));
-        }
-
-        let executable = parts[0];
-        let arguments = &parts[1..];
+        };
 
         let execution_outcome = tokio::process::Command::new(executable)
             .args(arguments)
@@ -2191,4 +2243,50 @@ impl ApplicationState {
             }
         }
     }
+}
+
+/// Splits a command string into executable and arguments, honoring single and double quotes.
+fn tokenize_command_line(command_string: &str) -> Result<Vec<String>, ApplicationError> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut escape_next = false;
+
+    for ch in command_string.chars() {
+        if escape_next {
+            current.push(ch);
+            escape_next = false;
+            continue;
+        }
+        if ch == '\\' && !in_single_quote {
+            escape_next = true;
+            continue;
+        }
+        if ch == '\'' && !in_double_quote {
+            in_single_quote = !in_single_quote;
+            continue;
+        }
+        if ch == '"' && !in_single_quote {
+            in_double_quote = !in_double_quote;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single_quote && !in_double_quote {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+
+    if in_single_quote || in_double_quote || escape_next {
+        return Err(ApplicationError::InvalidInput(
+            "Custom action command string has unclosed quotes or trailing escape".into(),
+        ));
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    Ok(tokens)
 }

@@ -25,7 +25,7 @@ export const instanceUrlSchema = z
   .string()
   .trim()
   .url({ message: 'provider.validationInvalidInstanceUrl' })
-  .refine((url) => url.startsWith('https://') || url.startsWith('http://'), {
+  .refine((url) => url.startsWith('https://'), {
     message: 'provider.validationInvalidInstanceUrlScheme',
   })
 

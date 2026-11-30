@@ -92,7 +92,7 @@ export function useRepositoryWorkspace() {
         (record) => record.path !== directoryPath
       )
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     }
   }
@@ -105,7 +105,7 @@ export function useRepositoryWorkspace() {
       }
       recentRepositories.value = []
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
+      const errorMessage = formatApplicationError(error)
       notifyError(t('common.error'), errorMessage)
     }
   }
@@ -157,7 +157,7 @@ export function useRepositoryWorkspace() {
         lastError.value = t('repository.notGitRepository')
         notifyError(t('repository.notGitRepository'), t('repository.notGitRepositoryDetails'))
       } else {
-        const errorMessage = error instanceof Error ? error.message : String(error)
+        const errorMessage = formatApplicationError(error)
         lastError.value = errorMessage
         notifyError(t('common.error'), errorMessage)
       }
@@ -185,7 +185,7 @@ export function useRepositoryWorkspace() {
         return await openRepository(samplePath)
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Directory picker failed'
+      const errorMessage = formatApplicationError(error)
       lastError.value = errorMessage
       notifyError(t('common.error'), errorMessage)
       return null

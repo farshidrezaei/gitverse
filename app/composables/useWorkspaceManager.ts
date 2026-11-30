@@ -58,6 +58,7 @@ export function useWorkspaceManager() {
   }
 
   async function closeRepository(): Promise<void> {
+    stagingController.teardownRealtimeListener()
     await repositoryWorkspace.closeRepository()
     stagingController.repositoryStatus.value = null
     branchController.repositoryReferences.value = null

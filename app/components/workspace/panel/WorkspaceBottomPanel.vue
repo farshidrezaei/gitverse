@@ -46,7 +46,7 @@ async function handleRunInteractiveCommand(): Promise<void> {
       text: `Launched in system terminal for directory: ${repoPath}`,
     })
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error)
+    const errorMessage = (await import('~/utils/tauriClient')).formatApplicationError(error)
     terminalOutputHistory.value.push({
       text: `Execution failed: ${errorMessage}`,
       isError: true,

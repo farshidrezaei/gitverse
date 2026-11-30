@@ -45,9 +45,20 @@ export async function subscribeTauriEvent<TPayload>(
  * Opens an external URL in the user's default web browser across desktop and web environments.
  */
 export async function openExternalUrl(url: string): Promise<void> {
+  let validatedUrl: string
+  try {
+    const parsed = new URL(url.trim())
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return
+    }
+    validatedUrl = parsed.toString()
+  } catch {
+    return
+  }
+
   if (isTauriRuntime()) {
     try {
-      await invokeTauriCommand('open_external_url', { url })
+      await invokeTauriCommand('open_external_url', { url: validatedUrl })
       return
     } catch {
       // Fallback to window.open if IPC fails
@@ -55,7 +66,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 
   if (typeof window !== 'undefined') {
-    window.open(url, '_blank', 'noopener,noreferrer')
+    window.open(validatedUrl, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -85,24 +96,42 @@ export async function readClipboardText(): Promise<string> {
 
 /**
  * Unpacks any backend IPC or frontend runtime error into a clean, human-readable message.
- * Completely eliminates "[object Object]" toasts and unhandled crashes.
+ * Completely eliminates "[object Object]" toasts and raw JSON error payloads.
  */
 export function formatApplicationError(error: unknown, fallbackMessage?: string): string {
+  const defaultFallback = fallbackMessage || 'An unexpected error occurred'
   if (!error) {
-    return fallbackMessage || 'An unexpected error occurred'
+    return defaultFallback
   }
 
   if (typeof error === 'string') {
     const trimmed = error.trim()
-    return trimmed.length > 0 ? trimmed : (fallbackMessage || 'An unexpected error occurred')
+    return trimmed.length > 0 ? trimmed : defaultFallback
   }
 
   if (error instanceof Error) {
-    return error.message
+    return error.message.trim() || error.name || defaultFallback
   }
 
   if (typeof error === 'object') {
     const record = error as Record<string, unknown>
+
+    if (record.type === 'RateLimitExceeded' && record.message && typeof record.message === 'object') {
+      const rateLimit = record.message as Record<string, unknown>
+      const seconds = typeof rateLimit.retry_after_seconds === 'number' ? rateLimit.retry_after_seconds : 60
+      return `Provider rate limit exceeded. Retry after ${seconds} seconds.`
+    }
+
+    if (record.type === 'GitExecutionFailed' && record.message && typeof record.message === 'object') {
+      const gitError = record.message as Record<string, unknown>
+      const gitMessage = typeof gitError.message === 'string' ? gitError.message.trim() : ''
+      const exitCode = typeof gitError.exit_code === 'number' ? gitError.exit_code : -1
+      if (gitMessage.length > 0) {
+        return gitMessage
+      }
+      return `Git command failed with exit code ${exitCode}.`
+    }
+
     if (typeof record.message === 'string' && record.message.trim().length > 0) {
       return record.message.trim()
     }
@@ -117,8 +146,17 @@ export function formatApplicationError(error: unknown, fallbackMessage?: string)
       const nestedError = formatApplicationError(record.error, '')
       if (nestedError) return nestedError
     }
+    if (typeof record.standard_error === 'string' && record.standard_error.trim().length > 0) {
+      return record.standard_error.trim()
+    }
     if (typeof record.stderr === 'string' && record.stderr.trim().length > 0) {
       return record.stderr.trim()
+    }
+    if (typeof record.details === 'string' && record.details.trim().length > 0) {
+      return record.details.trim()
+    }
+    if (typeof record.reason === 'string' && record.reason.trim().length > 0) {
+      return record.reason.trim()
     }
     if (typeof record.type === 'string' && record.type.trim().length > 0 && !('message' in record)) {
       return record.type.trim()
@@ -134,5 +172,5 @@ export function formatApplicationError(error: unknown, fallbackMessage?: string)
     // Ignore stringify errors
   }
 
-  return fallbackMessage || 'An unexpected error occurred'
+  return defaultFallback
 }

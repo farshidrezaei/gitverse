@@ -161,6 +161,19 @@ pub fn validate_remote_url(candidate_url: &str) -> Result<(), ApplicationError> 
         ));
     }
 
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "Remote URL cannot start with '-'".into(),
+        ));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.starts_with("fd::") {
+        return Err(ApplicationError::InvalidInput(
+            "Remote URL scheme is not permitted".into(),
+        ));
+    }
+
     // Supported Git URL formats:
     // 1. Standard protocol schemes: https://, http://, ssh://, git://, file://
     // 2. SCP-like SSH syntax: user@host:path/to/repo.git or host:path/to/repo.git
@@ -187,7 +200,7 @@ pub fn validate_remote_url(candidate_url: &str) -> Result<(), ApplicationError> 
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_alphabetic())
-            && &trimmed[1..3] == ":\\");
+            && trimmed.as_bytes().get(1..3) == Some(b":\\"));
 
     if !is_standard_url && !is_scp_ssh && !is_local_path {
         return Err(ApplicationError::InvalidInput(
@@ -255,6 +268,12 @@ pub fn validate_worktree_path(path_str: &str) -> Result<(), ApplicationError> {
         ));
     }
 
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "Worktree destination path cannot start with '-'".into(),
+        ));
+    }
+
     if trimmed.contains('\0') {
         return Err(ApplicationError::InvalidInput(
             "Worktree destination path cannot contain null bytes".into(),
@@ -271,6 +290,12 @@ pub fn validate_archive_path(path_str: &str) -> Result<(), ApplicationError> {
     if trimmed.is_empty() {
         return Err(ApplicationError::InvalidInput(
             "Archive or bundle path cannot be empty".into(),
+        ));
+    }
+
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "Archive or bundle path cannot start with '-'".into(),
         ));
     }
 
@@ -299,6 +324,12 @@ pub fn validate_file_path(path_str: &str) -> Result<(), ApplicationError> {
         ));
     }
 
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "File path cannot start with '-'".into(),
+        ));
+    }
+
     if trimmed.len() > 1000 {
         return Err(ApplicationError::InvalidInput(
             "File path cannot exceed 1000 characters".into(),
@@ -314,6 +345,75 @@ pub fn validate_file_path(path_str: &str) -> Result<(), ApplicationError> {
     Ok(())
 }
 
+/// Resolves and verifies that a relative file path stays strictly inside `directory_path`.
+pub fn validate_path_within_repository(
+    directory_path: &std::path::Path,
+    candidate_path: &str,
+) -> Result<std::path::PathBuf, ApplicationError> {
+    validate_file_path(candidate_path)?;
+    let trimmed = candidate_path.trim();
+    let relative = std::path::Path::new(trimmed);
+
+    if relative.is_absolute() {
+        return Err(ApplicationError::InvalidInput(
+            "File path must be relative to the repository".into(),
+        ));
+    }
+
+    for component in relative.components() {
+        match component {
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(ApplicationError::InvalidInput(
+                    "File path cannot traverse outside the repository".into(),
+                ));
+            }
+            std::path::Component::CurDir | std::path::Component::Normal(_) => {}
+        }
+    }
+
+    let canonical_root = std::fs::canonicalize(directory_path).map_err(|error| {
+        ApplicationError::InvalidRepository(format!("Failed to resolve repository root: {}", error))
+    })?;
+
+    let joined = canonical_root.join(relative);
+    if joined.exists() {
+        let canonical_target = std::fs::canonicalize(&joined).map_err(|error| {
+            ApplicationError::FilesystemError(format!("Failed to resolve path: {}", error))
+        })?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(ApplicationError::InvalidInput(
+                "Resolved path escapes repository boundary".into(),
+            ));
+        }
+        return Ok(canonical_target);
+    }
+
+    let mut ancestor = joined.parent();
+    while let Some(parent_path) = ancestor {
+        if parent_path.exists() {
+            let canonical_parent = std::fs::canonicalize(parent_path).map_err(|error| {
+                ApplicationError::FilesystemError(format!(
+                    "Failed to resolve parent path: {}",
+                    error
+                ))
+            })?;
+            if !canonical_parent.starts_with(&canonical_root) {
+                return Err(ApplicationError::InvalidInput(
+                    "Resolved parent path escapes repository boundary".into(),
+                ));
+            }
+            return Ok(joined);
+        }
+        ancestor = parent_path.parent();
+    }
+
+    Err(ApplicationError::InvalidInput(
+        "File path has no valid ancestor inside repository".into(),
+    ))
+}
+
 /// Validates a Git LFS file pattern.
 pub fn validate_lfs_pattern(pattern: &str) -> Result<(), ApplicationError> {
     let trimmed = pattern.trim();
@@ -321,6 +421,12 @@ pub fn validate_lfs_pattern(pattern: &str) -> Result<(), ApplicationError> {
     if trimmed.is_empty() {
         return Err(ApplicationError::InvalidInput(
             "Git LFS pattern cannot be empty".into(),
+        ));
+    }
+
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "Git LFS pattern cannot start with '-'".into(),
         ));
     }
 
@@ -378,6 +484,12 @@ pub fn validate_custom_action_definition(
         ));
     }
 
+    if name_trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(ApplicationError::InvalidInput(
+            "Custom action display name cannot contain control characters".into(),
+        ));
+    }
+
     let command_trimmed = action.command_string.trim();
     if command_trimmed.is_empty() {
         return Err(ApplicationError::InvalidInput(
@@ -388,6 +500,15 @@ pub fn validate_custom_action_definition(
     if command_trimmed.len() > 2000 {
         return Err(ApplicationError::InvalidInput(
             "Custom action command string cannot exceed 2000 characters".into(),
+        ));
+    }
+
+    if command_trimmed
+        .chars()
+        .any(|c| c.is_ascii_control() && c != '\t')
+    {
+        return Err(ApplicationError::InvalidInput(
+            "Custom action command string cannot contain control characters".into(),
         ));
     }
 
@@ -429,6 +550,12 @@ pub fn validate_commit_reference(reference: &str) -> Result<(), ApplicationError
         ));
     }
 
+    if trimmed.starts_with('-') {
+        return Err(ApplicationError::InvalidInput(
+            "Commit reference cannot start with '-'".into(),
+        ));
+    }
+
     if trimmed.len() > 250 {
         return Err(ApplicationError::InvalidInput(
             "Commit reference cannot exceed 250 characters".into(),
@@ -441,6 +568,138 @@ pub fn validate_commit_reference(reference: &str) -> Result<(), ApplicationError
         ));
     }
 
+    Ok(())
+}
+
+/// Validates a custom Git executable path before invoking it.
+pub fn validate_git_executable_path(
+    custom_path: &str,
+) -> Result<std::path::PathBuf, ApplicationError> {
+    let trimmed = custom_path.trim();
+    if trimmed.is_empty() {
+        return Err(ApplicationError::InvalidInput(
+            "Git executable path cannot be empty".into(),
+        ));
+    }
+
+    if trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(ApplicationError::InvalidInput(
+            "Git executable path cannot contain control characters".into(),
+        ));
+    }
+
+    let canonical = std::fs::canonicalize(trimmed).map_err(|error| {
+        ApplicationError::InvalidInput(format!("Invalid Git executable path: {}", error))
+    })?;
+
+    if !canonical.is_file() {
+        return Err(ApplicationError::InvalidInput(
+            "Git executable path must point to a file".into(),
+        ));
+    }
+
+    let file_name = canonical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if file_name != "git" && file_name != "git.exe" {
+        return Err(ApplicationError::InvalidInput(
+            "Executable filename must be 'git' or 'git.exe'".into(),
+        ));
+    }
+
+    Ok(canonical)
+}
+
+/// Validates an external HTTP/HTTPS URL before opening in the system browser.
+pub fn validate_external_http_url(url: &str) -> Result<reqwest::Url, ApplicationError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err(ApplicationError::InvalidInput(
+            "External URL is empty or exceeds maximum length".into(),
+        ));
+    }
+
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_ascii_control() || "&|^%<>;`\"'".contains(c))
+    {
+        return Err(ApplicationError::InvalidInput(
+            "External URL contains disallowed characters".into(),
+        ));
+    }
+
+    let parsed = reqwest::Url::parse(trimmed).map_err(|error| {
+        ApplicationError::InvalidInput(format!("Invalid external URL: {}", error))
+    })?;
+
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err(ApplicationError::InvalidInput(
+            "Only http:// and https:// URLs are permitted".into(),
+        ));
+    }
+
+    if parsed.host_str().is_none_or(|host| host.is_empty()) {
+        return Err(ApplicationError::InvalidInput(
+            "External URL must include a valid host".into(),
+        ));
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApplicationError::InvalidInput(
+            "External URL cannot contain embedded credentials".into(),
+        ));
+    }
+
+    Ok(parsed)
+}
+
+/// Validates a provider account identifier.
+pub fn validate_provider_account_identifier(identifier: &str) -> Result<(), ApplicationError> {
+    let trimmed = identifier.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err(ApplicationError::InvalidInput(
+            "Provider account identifier is invalid".into(),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_ascii_control())
+    {
+        return Err(ApplicationError::InvalidInput(
+            "Provider account identifier cannot contain whitespace or control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a provider repository full name (`owner/repository` or GitLab group/subgroup/project).
+pub fn validate_provider_repository_full_name(full_name: &str) -> Result<(), ApplicationError> {
+    let trimmed = full_name.trim();
+    if trimmed.is_empty() || trimmed.len() > 300 {
+        return Err(ApplicationError::InvalidInput(
+            "Repository full name is invalid".into(),
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_ascii_control() || c == '?' || c == '#')
+    {
+        return Err(ApplicationError::InvalidInput(
+            "Repository full name contains disallowed characters".into(),
+        ));
+    }
+    if trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains("..")
+        || !trimmed.contains('/')
+    {
+        return Err(ApplicationError::InvalidInput(
+            "Repository full name must be a valid owner/repository path".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -748,5 +1007,32 @@ mod tests {
                 input
             );
         }
+    }
+
+    #[test]
+    fn test_security_hardening_validators() {
+        assert!(validate_remote_url("-oProxyCommand=id@host:repo").is_err());
+        assert!(validate_remote_url("ext::/tmp/evil").is_err());
+        assert!(validate_remote_url("fd::3").is_err());
+        let _ = validate_remote_url("C:é");
+
+        assert!(validate_commit_reference("--exec=id").is_err());
+        assert!(validate_archive_path("--output=/tmp/x").is_err());
+        assert!(validate_worktree_path("--force").is_err());
+        assert!(validate_lfs_pattern("--all").is_err());
+
+        assert!(validate_external_http_url("https://github.com/org/repo").is_ok());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("https://user:pass@github.com").is_err());
+        assert!(validate_external_http_url("https://github.com/&calc").is_err());
+
+        assert!(validate_provider_repository_full_name("owner/repo").is_ok());
+        assert!(validate_provider_repository_full_name("owner/repo?x=1").is_err());
+        assert!(validate_provider_repository_full_name("../evil").is_err());
+        assert!(validate_provider_repository_full_name("noslash").is_err());
+
+        let temp_dir = std::env::temp_dir();
+        assert!(validate_path_within_repository(&temp_dir, "../outside").is_err());
+        assert!(validate_path_within_repository(&temp_dir, "/etc/passwd").is_err());
     }
 }

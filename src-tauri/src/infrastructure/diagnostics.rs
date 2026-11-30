@@ -48,70 +48,100 @@ fn get_logger_state() -> &'static Mutex<DiagnosticLoggerState> {
 pub fn sanitize_sensitive_string(raw_text: &str) -> String {
     let mut sanitized = raw_text.to_string();
 
-    // Redact Git HTTP URLs with credentials: protocol://user:token@host
+    // Redact Git HTTP URLs with credentials: protocol://user:token@host (preserving whitespace/newlines)
     if sanitized.contains("://") && sanitized.contains('@') {
-        let parts: Vec<&str> = sanitized.split_whitespace().collect();
-        let mut replaced_parts = Vec::new();
-        for part in parts {
-            if part.contains("://")
-                && part.contains('@')
-                && let Some((proto, rest)) = part.split_once("://")
-                && let Some((_, host_and_path)) = rest.split_once('@')
-            {
-                replaced_parts.push(format!("{}://***@{}", proto, host_and_path));
-                continue;
+        let mut rebuilt = String::with_capacity(sanitized.len());
+        let mut cursor = 0;
+        for (idx, ch) in sanitized.char_indices() {
+            if ch.is_whitespace() {
+                let token = &sanitized[cursor..idx];
+                rebuilt.push_str(&redact_url_credentials(token));
+                rebuilt.push(ch);
+                cursor = idx + ch.len_utf8();
             }
-            replaced_parts.push(part.to_string());
         }
-        sanitized = replaced_parts.join(" ");
+        rebuilt.push_str(&redact_url_credentials(&sanitized[cursor..]));
+        sanitized = rebuilt;
     }
 
-    // Redact GitHub Personal Access Tokens (ghp_*, gho_*, etc.)
-    if sanitized.contains("ghp_") || sanitized.contains("gho_") || sanitized.contains("github_pat_")
-    {
-        let tokens = ["ghp_", "gho_", "github_pat_"];
-        for token_prefix in &tokens {
-            while let Some(index) = sanitized.find(token_prefix) {
-                let end = sanitized[index..]
-                    .find(|character: char| {
-                        character.is_whitespace() || character == '"' || character == '\''
-                    })
-                    .map(|offset| index + offset)
-                    .unwrap_or(sanitized.len());
-                sanitized.replace_range(index..end, "***REDACTED_GITHUB_TOKEN***");
-            }
+    // Redact GitHub Personal Access Tokens and installation/user tokens
+    for token_prefix in ["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"] {
+        while let Some(index) = sanitized.find(token_prefix) {
+            let end = find_token_end(&sanitized, index);
+            sanitized.replace_range(index..end, "***REDACTED_GITHUB_TOKEN***");
         }
     }
 
     // Redact GitLab Personal Access Tokens (glpat-*)
-    if sanitized.contains("glpat-") {
-        while let Some(index) = sanitized.find("glpat-") {
-            let end = sanitized[index..]
-                .find(|character: char| {
-                    character.is_whitespace() || character == '"' || character == '\''
-                })
-                .map(|offset| index + offset)
-                .unwrap_or(sanitized.len());
-            sanitized.replace_range(index..end, "***REDACTED_GITLAB_TOKEN***");
-        }
+    while let Some(index) = sanitized.find("glpat-") {
+        let end = find_token_end(&sanitized, index);
+        sanitized.replace_range(index..end, "***REDACTED_GITLAB_TOKEN***");
     }
 
-    // Redact Bearer authorization headers
-    if sanitized.to_lowercase().contains("bearer ") {
-        let lower = sanitized.to_lowercase();
-        if let Some(index) = lower.find("bearer ") {
-            let start = index + 7;
-            let end = sanitized[start..]
-                .find(|character: char| {
-                    character.is_whitespace() || character == '"' || character == '\''
-                })
-                .map(|offset| start + offset)
-                .unwrap_or(sanitized.len());
-            sanitized.replace_range(start..end, "***REDACTED_BEARER***");
-        }
-    }
+    // Redact Bearer, Basic, and PRIVATE-TOKEN headers (ASCII case-insensitive, UTF-8 safe)
+    redact_ascii_prefix(&mut sanitized, "bearer ", "***REDACTED_BEARER***");
+    redact_ascii_prefix(&mut sanitized, "basic ", "***REDACTED_BASIC***");
+    redact_ascii_prefix(&mut sanitized, "private-token:", "***REDACTED_TOKEN***");
+    redact_ascii_prefix(&mut sanitized, "access_token=", "***REDACTED_TOKEN***");
+    redact_ascii_prefix(&mut sanitized, "private_token=", "***REDACTED_TOKEN***");
+    redact_ascii_prefix(&mut sanitized, "token=", "***REDACTED_TOKEN***");
 
     sanitized
+}
+
+fn redact_url_credentials(token: &str) -> String {
+    if token.contains("://")
+        && token.contains('@')
+        && let Some((proto, rest)) = token.split_once("://")
+        && let Some((_, host_and_path)) = rest.split_once('@')
+    {
+        return format!("{}://***@{}", proto, host_and_path);
+    }
+    token.to_string()
+}
+
+fn find_token_end(text: &str, start: usize) -> usize {
+    text[start..]
+        .find(|character: char| {
+            character.is_whitespace()
+                || character == '"'
+                || character == '\''
+                || character == '&'
+                || character == ';'
+        })
+        .map(|offset| start + offset)
+        .unwrap_or(text.len())
+}
+
+fn redact_ascii_prefix(text: &mut String, prefix_lower: &str, replacement: &str) {
+    let prefix_bytes = prefix_lower.as_bytes();
+    let mut search_from = 0;
+    while search_from < text.len() {
+        let bytes = text.as_bytes();
+        let Some(relative_pos) = bytes[search_from..]
+            .windows(prefix_bytes.len())
+            .position(|window| window.eq_ignore_ascii_case(prefix_bytes))
+        else {
+            break;
+        };
+        let match_start = search_from + relative_pos;
+        let value_start = match_start + prefix_bytes.len();
+        if !text.is_char_boundary(value_start) {
+            search_from = match_start + 1;
+            continue;
+        }
+        let trimmed_offset = text[value_start..]
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(0);
+        let token_start = value_start + trimmed_offset;
+        let token_end = find_token_end(text, token_start);
+        if token_end > token_start && !text[token_start..token_end].starts_with("***REDACTED_") {
+            text.replace_range(token_start..token_end, replacement);
+            search_from = token_start + replacement.len();
+        } else {
+            search_from = token_end.max(value_start);
+        }
+    }
 }
 
 /// Sets the persistent log file destination on disk.
@@ -136,14 +166,30 @@ pub fn append_diagnostic_log(level: &str, raw_message: &str) {
         }
         state.log_entries.push_back(entry.clone());
 
-        if let Some(ref path) = state.log_file_path
-            && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
-        {
-            let _ = writeln!(
-                file,
-                "[{}] [{}] {}",
-                entry.timestamp, entry.level, entry.message
-            );
+        if let Some(ref path) = state.log_file_path {
+            const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+            let should_truncate = std::fs::metadata(path)
+                .map(|meta| meta.len() >= MAX_LOG_FILE_BYTES)
+                .unwrap_or(false);
+            let mut options = OpenOptions::new();
+            options.create(true).write(true);
+            if should_truncate {
+                options.truncate(true);
+            } else {
+                options.append(true);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut file) = options.open(path) {
+                let _ = writeln!(
+                    file,
+                    "[{}] [{}] {}",
+                    entry.timestamp, entry.level, entry.message
+                );
+            }
         }
     }
 }
@@ -204,5 +250,14 @@ mod tests {
         let logs = get_recent_diagnostic_logs(5);
         assert_eq!(logs.len(), 5);
         assert_eq!(logs.last().unwrap().message, "Log message 9");
+    }
+
+    #[test]
+    fn test_sanitize_handles_non_ascii_and_multiple_tokens() {
+        let input = "İstanbul Bearer secret1 and Bearer secret2 Basic dXNlcjpwYXNz";
+        let sanitized = sanitize_sensitive_string(input);
+        assert!(!sanitized.contains("secret1"));
+        assert!(!sanitized.contains("secret2"));
+        assert!(!sanitized.contains("dXNlcjpwYXNz"));
     }
 }

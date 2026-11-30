@@ -54,6 +54,9 @@ export function useActionHistory() {
       return true
     } catch (error) {
       console.error(`Failed to undo action "${actionToUndo.title}":`, error)
+      const { notifyError } = useNotificationService()
+      const { t } = useI18n()
+      notifyError(t('notifications.undoFailed'), (await import('~/utils/tauriClient')).formatApplicationError(error))
       return false
     } finally {
       isExecuting.value = false
@@ -76,6 +79,9 @@ export function useActionHistory() {
       return true
     } catch (error) {
       console.error(`Failed to redo action "${actionToRedo.title}":`, error)
+      const { notifyError } = useNotificationService()
+      const { t } = useI18n()
+      notifyError(t('notifications.redoFailed'), (await import('~/utils/tauriClient')).formatApplicationError(error))
       return false
     } finally {
       isExecuting.value = false
