@@ -103,6 +103,12 @@ impl CredentialStore {
         if let Ok(keyring_entry) = entry {
             match keyring_entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(keyring::Error::PlatformFailure(_))
+                | Err(keyring::Error::NoStorageAccess(_)) => {
+                    tracing::warn!(
+                        "OS keyring unavailable during credential deletion; clearing fallback store"
+                    );
+                }
                 Err(error) => {
                     return Err(ApplicationError::PersistenceError(format!(
                         "Failed to delete credential from OS keyring: {}",
